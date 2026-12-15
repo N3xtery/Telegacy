@@ -12,6 +12,41 @@ You should have received a copy of the GNU General Public License along with Tel
 
 #include <telegacy.h>
 
+#ifdef _DEBUG
+void telegacy_log(const char* format, ...) {
+	char buf[2048];
+	va_list args;
+	SYSTEMTIME st;
+	char timed_buf[2200];
+	wchar_t log_path[MAX_PATH];
+
+	EnterCriticalSection(&csLog);
+	va_start(args, format);
+	_vsnprintf(buf, sizeof(buf) - 1, format, args);
+	buf[sizeof(buf) - 1] = 0;
+	va_end(args);
+
+	GetLocalTime(&st);
+	_snprintf(timed_buf, sizeof(timed_buf) - 1, "[%02d:%02d:%02d.%03d] %s\n",
+		st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, buf);
+	timed_buf[sizeof(timed_buf) - 1] = 0;
+
+	fprintf(stderr, "%s", timed_buf);
+	fflush(stderr);
+	OutputDebugStringA(timed_buf);
+	if (appdata_path[0] != 0) {
+		wcscpy(log_path, appdata_path);
+		get_path(log_path, L"telegacy_debug.log");
+		FILE* f = _wfopen(log_path, L"a");
+		if (f) {
+			fputs(timed_buf, f);
+			fclose(f);
+		}
+	}
+	LeaveCriticalSection(&csLog);
+}
+#endif
+
 int current_time() {
 	return time(NULL) + time_diff;
 }
@@ -198,15 +233,92 @@ int send_query(BYTE* enc_query, int length) {
 	return send_query(&dcInfoMain, enc_query, length);
 }
 
+static void replace_wstr(wchar_t** dst, wchar_t* src) {
+	if (!src) return;
+	if (*dst) free(*dst);
+	*dst = src;
+}
+
+static void init_peer_defaults(Peer* peer, const BYTE* id, char type) {
+	if (!peer) return;
+	memset(peer, 0, sizeof(Peer));
+	if (id) memcpy(peer->id, id, 8);
+	peer->type = type;
+	peer->online = -1;
+	peer->reaction_list = &reaction_list;
+	memset(&peer->perm, 1, sizeof(Permissions));
+	peer->is_broadcast = (type == 2);
+}
+
+bool is_valid_peer_constructor(int cons, int type) {
+	if (type == 0) return cons == TL_USER || cons == TL_USER_EMPTY;
+	if (type == 1) return cons == TL_CHAT || cons == TL_CHAT_FORBIDDEN || cons == TL_CHAT_EMPTY;
+	if (type == 2) return cons == TL_CHANNEL || cons == TL_CHANNEL_FORBIDDEN;
+	return false;
+}
+
+bool is_message_constructor(int cons) {
+	return cons == TL_MESSAGE || cons == TL_MESSAGE_SERVICE || cons == TL_MESSAGE_EMPTY;
+}
+
+int get_peer_notify_type(Peer* peer) {
+	if (!peer) return 0;
+	if (peer->type == 2) return (peer->is_forum || !peer->is_broadcast) ? 1 : 2;
+	return peer->type;
+}
+
+static bool is_peer_individually_muted(Peer* peer) {
+	if (!peer) return false;
+	if (peer->notifications_muted) return true;
+	if (peer->mute_until > 0) {
+		if (peer->mute_until > current_time()) return true;
+		peer->mute_until = 0;
+	}
+	return false;
+}
+
+bool is_peer_muted(Peer* peer) {
+	if (!peer) return false;
+	if (is_peer_individually_muted(peer)) return true;
+	if (peer->mute_until == -1) return false;
+	return muted_types[get_peer_notify_type(peer)] > 0;
+}
+
+ForumTopic* find_topic(Peer* peer, int topic_id) {
+	if (!peer || !peer->topics) return NULL;
+	for (size_t i = 0; i < peer->topics->size(); i++) {
+		if (peer->topics->at(i).id == topic_id) return &peer->topics->at(i);
+	}
+	return NULL;
+}
+
 int set_peer_info(BYTE* unenc_response, Peer* peer, bool just_update) {
+	if (!unenc_response || !peer) return 0;
+	int cons = read_le(unenc_response, 4);
+	if (!is_valid_peer_constructor(cons, peer->type)) return 0;
 	if (!just_update) {
+		if (peer->reaction_list && peer->reaction_list != &reaction_list) {
+			for (int i = 0; i < peer->reaction_list->size(); i++) free(peer->reaction_list->at(i));
+			delete peer->reaction_list;
+		}
+		if (peer->topics) {
+			for (size_t t = 0; t < peer->topics->size(); t++) {
+				if (peer->topics->at(t).title) free(peer->topics->at(t).title);
+			}
+			delete peer->topics;
+		}
 		peer->reaction_list = &reaction_list;
 		peer->chat_users = NULL;
 		peer->full = false;
 		peer->last_recv = 0;
-	} else {
-		free(peer->name);
-		if (peer->handle) free(peer->handle);
+		peer->is_forum = false;
+		peer->topics = NULL;
+		peer->active_topic_id = 0;
+		peer->requested_topic_id = 0;
+		peer->is_broadcast = false;
+		peer->is_bot = false;
+		peer->name = NULL;
+		peer->handle = NULL;
 	}
 	peer->name_set_time = current_time();
 	peer->pfp_set_time = current_time();
@@ -214,33 +326,42 @@ int set_peer_info(BYTE* unenc_response, Peer* peer, bool just_update) {
 	int flags = read_le(unenc_response + 4, 4);
 	int offset = 8;
 	if (peer->type == 0) {
-		bool min = (flags & (1 << 20)) ? true : false;
+		bool min = (flags & (1 << 20)) != 0;
 		peer->amadmin = false;
+		peer->is_bot = (flags & ((1 << 18) | (1 << 14))) != 0;
+		peer->is_broadcast = false;
 		offset += 4;
 		memcpy(peer->id, unenc_response + offset, 8);
 		offset += 8;
 		if (flags & (1 << 0)) {
-			if (!min) memcpy(peer->access_hash, unenc_response + offset, 8);
+			if (!min || read_le(peer->access_hash, 8) == 0) memcpy(peer->access_hash, unenc_response + offset, 8);
 			offset += 8;
 		}
+		wchar_t* new_name = NULL;
 		if ((flags & (1 << 10)) && peer->online != -2 && !min) {
-			peer->name = _wcsdup(L"Saved Messages");
+			new_name = _wcsdup(L"Saved Messages");
 			if (flags & (1 << 2)) offset += set_name(unenc_response + offset, NULL);
 			else offset += tlstr_len(unenc_response + offset, true);
 		}
-		else if (flags & (1 << 2)) offset += set_name(unenc_response + offset, min ? NULL : &peer->name);
-		else if (flags & (1 << 13)) peer->name = _wcsdup(L"Deleted User");
-		else if (!min) {
-			peer->name = read_string(unenc_response + offset, NULL);
+		else if (flags & (1 << 2)) offset += set_name(unenc_response + offset, (min && peer->name) ? NULL : &new_name);
+		else if (flags & (1 << 13)) new_name = _wcsdup(L"Deleted User");
+		else if (!min || !peer->name) {
+			new_name = read_string(unenc_response + offset, NULL);
 			offset += tlstr_len(unenc_response + offset, true);
 		}
-		if (flags & (1 << 3)) {
-			if (!min) peer->handle = read_string(unenc_response + offset, NULL);
-			offset += tlstr_len(unenc_response + offset, true);
-		} else peer->handle = NULL;
+		replace_wstr(&peer->name, new_name);
+		if (!min) {
+			if (flags & (1 << 3)) {
+				replace_wstr(&peer->handle, read_string(unenc_response + offset, NULL));
+				offset += tlstr_len(unenc_response + offset, true);
+			} else if (peer->handle) {
+				free(peer->handle);
+				peer->handle = NULL;
+			}
+		} else if (flags & (1 << 3)) offset += tlstr_len(unenc_response + offset, true);
 		if (flags & (1 << 4)) offset += tlstr_len(unenc_response + offset, true);
 		if (flags & (1 << 5)) {
-			if (read_le(unenc_response + offset, 4) == 0x82d1f706) {
+			if (read_le(unenc_response + offset, 4) == TL_USER_PROFILE_PHOTO) {
 				if (!min || (flags & (1 << 25))) memcpy(peer->photo, unenc_response + offset + 8, 8);
 				offset += chatphoto_offset(unenc_response + offset);
 				if (!min || (flags & (1 << 25))) peer->photo_dc = read_le(unenc_response + offset - 4, 4);
@@ -248,20 +369,21 @@ int set_peer_info(BYTE* unenc_response, Peer* peer, bool just_update) {
 				if (!min || (flags & (1 << 25))) memset(peer->photo, 0, 8);
 				offset += 4;
 			}
-		} else memset(peer->photo, 0, 8);
+		} else if (!min) memset(peer->photo, 0, 8);
 		memset(&peer->perm, 1, sizeof(Permissions));
 		if (!(flags & (1 << 10))) peer->perm.canchangedesc = false;
 		if (!min && (flags & (1 << 6)) && !(flags & (1 << 10))) user_status_updated(unenc_response + offset, peer);
 		else if (!min) peer->online = -1;
 	} else if (peer->type == 1) {
-		if (flags & (1 << 0)) peer->amadmin = true;
-		else peer->amadmin = false;
-		peer->handle = NULL;
+		peer->amadmin = (flags & (1 << 0)) != 0;
+		peer->is_broadcast = false;
+		peer->is_bot = false;
+		if (peer->handle) { free(peer->handle); peer->handle = NULL; }
 		memcpy(peer->id, unenc_response + offset, 8);
 		offset += 8;
-		peer->name = read_string(unenc_response + offset, NULL);
+		replace_wstr(&peer->name, read_string(unenc_response + offset, NULL));
 		offset += tlstr_len(unenc_response + offset, true);
-		if (read_le(unenc_response + offset, 4) == 0x1c6e1c11) {
+		if (read_le(unenc_response + offset, 4) == TL_CHAT_PHOTO) {
 			memcpy(peer->photo, unenc_response + offset + 8, 8);
 			offset += chatphoto_offset(unenc_response + offset);
 			peer->photo_dc = read_le(unenc_response + offset - 4, 4);
@@ -275,30 +397,53 @@ int set_peer_info(BYTE* unenc_response, Peer* peer, bool just_update) {
 		if (!peer->amadmin && (flags & (1 << 18))) set_permissions(unenc_response + offset, peer);
 		else memset(&peer->perm, 1, sizeof(Permissions));
 		offset += 12;
+	} else if (cons == TL_CHANNEL_FORBIDDEN) {
+		memset(peer->channel_msg_id, 0, 8);
+		peer->amadmin = false;
+		peer->is_bot = false;
+		peer->is_forum = false;
+		peer->is_broadcast = (flags & (1 << 5)) != 0;
+		memcpy(peer->id, unenc_response + offset, 8);
+		memcpy(peer->access_hash, unenc_response + offset + 8, 8);
+		offset += 16;
+		replace_wstr(&peer->name, read_string(unenc_response + offset, NULL));
+		offset += tlstr_len(unenc_response + offset, true);
+		memset(peer->photo, 0, 8);
+		memset(&peer->perm, 0, sizeof(Permissions));
+		return offset;
 	} else {
 		memset(peer->channel_msg_id, 0, 8);
-		bool min = (flags & (1 << 12)) ? true : false;
-		if (flags & (1 << 0)) peer->amadmin = true;
-		else peer->amadmin = false;
+		bool min = (flags & (1 << 12)) != 0;
+		peer->amadmin = (flags & (1 << 0)) != 0;
+		peer->is_bot = false;
+		peer->is_forum = (flags & (1 << 30)) != 0;
+		if (peer->is_forum) {
+			peer->is_broadcast = false;
+			if (!peer->topics) peer->topics = new std::vector<ForumTopic>();
+		} else peer->is_broadcast = (flags & (1 << 5)) != 0;
 		offset += 4;
 		memcpy(peer->id, unenc_response + offset, 8);
 		offset += 8;
 		if (flags & (1 << 13)) {
-			if (!min) memcpy(peer->access_hash, unenc_response + offset, 8);
+			if (!min || read_le(peer->access_hash, 8) == 0) memcpy(peer->access_hash, unenc_response + offset, 8);
 			offset += 8;
 		}
-		if (!min) peer->name = read_string(unenc_response + offset, NULL);
+		if (!min || !peer->name) replace_wstr(&peer->name, read_string(unenc_response + offset, NULL));
 		offset += tlstr_len(unenc_response + offset, true);
 		if (flags & (1 << 6)) {
-			if (!min) peer->handle = read_string(unenc_response + offset, NULL);
+			if (!min || !peer->handle) replace_wstr(&peer->handle, read_string(unenc_response + offset, NULL));
 			offset += tlstr_len(unenc_response + offset, true);
-		} else peer->handle = NULL;
-		if (read_le(unenc_response + offset, 4) == 0x1c6e1c11) {
-			memcpy(peer->photo, unenc_response + offset + 8, 8);
+		} else if (!min && peer->handle) {
+			free(peer->handle);
+			peer->handle = NULL;
+		}
+		if (read_le(unenc_response + offset, 4) == TL_CHAT_PHOTO) {
+			bool update_photo = !min || read_le(peer->photo, 8) == 0;
+			if (update_photo) memcpy(peer->photo, unenc_response + offset + 8, 8);
 			offset += chatphoto_offset(unenc_response + offset);
-			peer->photo_dc = read_le(unenc_response + offset - 4, 4);
+			if (update_photo) peer->photo_dc = read_le(unenc_response + offset - 4, 4);
 		} else {
-			memset(peer->photo, 0, 8);
+			if (!min) memset(peer->photo, 0, 8);
 			offset += 4;
 		}
 		offset += 4;
@@ -338,15 +483,10 @@ void update_chats_order(BYTE* id, BYTE* msg_id, char type) {
 				peers_count++;
 				int current_peer_pos = current_peer-peers;
 				peers = (Peer*)realloc(peers, peers_count * sizeof(Peer));
-				memcpy(peers[peers_count-1].id, id, 8);
+				init_peer_defaults(&peers[peers_count-1], id, type);
 				folders[0].peers = (int*)realloc(folders[0].peers, peers_count * sizeof(int));
 				folders[0].count++;
 				folders[0].peers[folders[0].count-1] = folders[0].count-1;
-				peers[peers_count-1].type = type;
-				peers[peers_count-1].last_read_out = 0;
-				peers[peers_count-1].last_read_in = 0;
-				peers[peers_count-1].mute_until = 0;
-				peers[peers_count-1].unread_msgs_count = 0;
 				if (current_peer != NULL) current_peer = &peers[current_peer_pos];
 				if (msg_id != id) {
 					peers[peers_count - 1].name = NULL;
@@ -433,6 +573,31 @@ void download_file(DCInfo* dcInfo, Document* document) {
 	KillTimer(hMain, 2);
 }
 
+static bool vec_contains(const std::vector<int>& v, int val) {
+	for (size_t i = 0; i < v.size(); i++) if (v[i] == val) return true;
+	return false;
+}
+
+static int read_input_peers(BYTE* buf, std::vector<int>& dst, bool dedup) {
+	int offset = 0;
+	if (read_le(buf, 4) == TL_VECTOR) offset += 4;
+	int count = read_le(buf + offset, 4);
+	offset += 4;
+	for (int i = 0; i < count; i++) {
+		int ip = read_le(buf + offset, 4);
+		offset += 4;
+		if (ip == 0x7da07ec9) continue; // inputPeerSelf
+		for (int k = 0; k < peers_count; k++) {
+			if (memcmp(buf + offset, peers[k].id, 8) == 0) {
+				if (!dedup || !vec_contains(dst, k)) dst.push_back(k);
+				break;
+			}
+		}
+		offset += (ip == TL_INPUT_PEER_CHAT) ? 8 : 16;
+	}
+	return offset;
+}
+
 int folder_handler(BYTE* unenc_response, ChatsFolder* folder, int i, bool update) {
 	int flags = read_le(unenc_response, 4);
 	int offset = 4;
@@ -452,48 +617,47 @@ int folder_handler(BYTE* unenc_response, ChatsFolder* folder, int i, bool update
 	offset += tlstr_len(unenc_response + offset, true);
 	int msgent_count = read_le(unenc_response + offset + 4, 4);
 	offset += 8;
-	for (int j = 0; j < msgent_count; j++) offset += msgent_offset(unenc_response, NULL);
+	for (int j = 0; j < msgent_count; j++) offset += msgent_offset(unenc_response + offset, NULL);
 	if (!update) SendMessage(hComboBoxFolders, CB_ADDSTRING, 0, (LPARAM)folder->name);
 	if (!update) SendMessage(hComboBoxFolders, CB_SETITEMDATA, i, (LPARAM)folder);
 	if (flags & (1 << 25)) offset += tlstr_len(unenc_response + offset, true);
 	if (flags & (1 << 27)) offset += 4;
-	offset += 4;
-	folder->count = read_le(unenc_response + offset, 4);
-	folder->pinned_count = folders[i].count;
-	BYTE vector_cons[4];
-	write_le(vector_cons, 0x1cb5c415, 4);
-	folder->count += read_le(unenc_response+offset+array_find(unenc_response+offset, vector_cons, 4, 1)+4, 4);
-	offset += 4;
-	
-	std::vector<int> peers_temp(folders[i].count);
-	for (j = 0; j < folder->count; j++) {
-		int inputpeer = read_le(unenc_response + offset, 4);
-		if (inputpeer == 0x1cb5c415) offset += 8;
-		offset += 4;
-		bool found = false;
+
+	std::vector<int> peers_temp, excluded;
+	offset += read_input_peers(unenc_response + offset, peers_temp, false);
+	folder->pinned_count = peers_temp.size();
+	offset += read_input_peers(unenc_response + offset, peers_temp, true);
+	offset += read_input_peers(unenc_response + offset, excluded, false);
+
+	if (FILTER_CONTACTS(flags) || FILTER_NON_CONTACTS(flags) || FILTER_GROUPS(flags) || FILTER_BROADCASTS(flags) || FILTER_BOTS(flags)) {
 		for (int k = 0; k < peers_count; k++) {
-			if (memcmp(unenc_response + offset, peers[k].id, 8) == 0) {
-				peers_temp[j] = k;
-				found = true;
-				break;
-			}
-		}
-		offset += (inputpeer == 0x35a95cb9) ? 8 : 16;
-		if (!found) {
-			folder->count--;
-			j--;
+			if (vec_contains(peers_temp, k) || vec_contains(excluded, k)) continue;
+			if (EXCLUDE_MUTED(flags) && is_peer_muted(&peers[k])) continue;
+			if (EXCLUDE_READ(flags) && peers[k].unread_msgs_count == 0) continue;
+			bool match =
+				(FILTER_GROUPS(flags) && (peers[k].type == 1 || (peers[k].type == 2 && !peers[k].is_broadcast))) ||
+				(FILTER_BROADCASTS(flags) && peers[k].type == 2 && peers[k].is_broadcast) ||
+				((FILTER_CONTACTS(flags) || FILTER_NON_CONTACTS(flags)) && peers[k].type == 0 && !peers[k].is_bot) ||
+				(FILTER_BOTS(flags) && peers[k].type == 0 && peers[k].is_bot);
+			if (match) peers_temp.push_back(k);
 		}
 	}
-	std::sort(peers_temp.begin() + folder->pinned_count, peers_temp.begin() + folder->count);
+
+	if (folder->pinned_count < (int)peers_temp.size()) {
+		std::sort(peers_temp.begin() + folder->pinned_count, peers_temp.end());
+	}
+	folder->count = peers_temp.size();
+
 	if (update) {
 		free(folder->peers);
 		if (folder == current_folder) SendMessage(hComboBoxChats, CB_RESETCONTENT, 0, 0);
 	}
-	folder->peers = (int*)malloc(sizeof(int*)*folder->count);
+	folder->peers = (int*)malloc(sizeof(int) * folder->count);
 	for (j = 0; j < folder->count; j++) {
 		folder->peers[j] = peers_temp[j];
 		if (update && folder == current_folder) {
-			SendMessage(hComboBoxChats, CB_ADDSTRING, 0, (LPARAM)peers[folder->peers[j]].name);
+			wchar_t* pname = peers[folder->peers[j]].name;
+			SendMessage(hComboBoxChats, CB_ADDSTRING, 0, (LPARAM)(pname ? pname : L""));
 			SendMessage(hComboBoxChats, CB_SETITEMDATA, j, (LPARAM)&peers[folder->peers[j]]);
 			if (&peers[folder->peers[j]] == current_peer) SendMessage(hComboBoxChats, CB_SETCURSEL, j, 0);
 		}
@@ -569,8 +733,8 @@ wchar_t* files_i(wchar_t* file_name) {
 }
 
 int place_inputmedia(BYTE* unenc_query, Document* docstemp, int index) {
-	if (docstemp->min == 6) write_le(unenc_query, 0x1e287d04, 4);
-	else write_le(unenc_query, 0x5b38c6c1, 4);
+	if (docstemp->min == 6) write_le(unenc_query, 0x7d8375da, 4);
+	else write_le(unenc_query, 0x037c9330, 4);
 	write_le(unenc_query + 4, 0, 4);
 	memcpy(unenc_query + 12, docstemp[index].id, 8);
 	write_le(unenc_query + 20, ceil(docstemp[index].size / 524288.0), 4);
@@ -638,14 +802,47 @@ int update_own_status(bool status) {
 	internal_header(unenc_query, true);
 	write_le(unenc_query + 28, 8, 4);
 	write_le(unenc_query + 32, 0x6628562c, 4);
-	if (status) write_le(unenc_query + 36, 0xbc799737, 4);
-	else write_le(unenc_query + 36, 0x997275b5, 4);
+	if (status) write_le(unenc_query + 36, TL_BOOL_FALSE, 4);
+	else write_le(unenc_query + 36, TL_BOOL_TRUE, 4);
 	fortuna_read(unenc_query + 40, 24, &prng);
 	convert_message(unenc_query, enc_query, 64, 0);
 	return send_query(enc_query, 88);
 }
 
 void get_history() {
+	if (getting_history || no_more_msgs) return;
+	getting_history = true;
+	if (current_peer && current_peer->is_forum && current_peer->active_topic_id > 0) {
+		BYTE unenc_query[128];
+		BYTE enc_query[152];
+		internal_header(unenc_query, true);
+		write_le(unenc_query + 32, 0x22ddd30c, 4);
+		char offset = place_peer(unenc_query + 36, current_peer, true);
+		write_le(unenc_query + 36 + offset, current_peer->active_topic_id, 4);
+		int offset_id = 0;
+		if (messages.size() > 0) {
+			size_t m;
+			for (m = 0; m < messages.size(); m++) {
+				if (messages[m].id != 0 && (current_peer->active_topic_id == 1 || messages[m].id != current_peer->active_topic_id)) {
+					if (offset_id == 0 || messages[m].id < offset_id) {
+						offset_id = messages[m].id;
+					}
+				}
+			}
+		}
+		write_le(unenc_query + 40 + offset, offset_id, 4);
+		write_le(unenc_query + 44 + offset, 0, 4);
+		write_le(unenc_query + 48 + offset, 0, 4);
+		write_le(unenc_query + 52 + offset, MSGSFETCHCOUNT, 4);
+		memset(unenc_query + 56 + offset, 0, 16);
+		char padding_len = get_padding(72 + offset);
+		write_le(unenc_query + 28, 40 + offset, 4);
+		fortuna_read(unenc_query + 72 + offset, padding_len, &prng);
+		char len = 72 + offset + padding_len;
+		convert_message(unenc_query, enc_query, len, 0);
+		send_query(enc_query, len + 24);
+		return;
+	}
 	BYTE unenc_query[112];
 	BYTE enc_query[136];
 	internal_header(unenc_query, true);
@@ -665,14 +862,37 @@ void get_history() {
 	send_query(enc_query, len+24);
 }
 
+void get_forum_topics(Peer* peer) {
+	if (!peer || !peer->is_forum) return;
+	BYTE unenc_query[128];
+	BYTE enc_query[152];
+	internal_header(unenc_query, true);
+	write_le(unenc_query + 32, 0x3ba47bff, 4); // messages.getForumTopics
+	memset(unenc_query + 36, 0, 4);
+	char offset = place_peer(unenc_query + 40, peer, true);
+	memset(unenc_query + 40 + offset, 0, 12); // both offset_date, offset_id, offset_topic should be 0
+	write_le(unenc_query + 52 + offset, 100, 4);
+	char padding_len = get_padding(56 + offset);
+	write_le(unenc_query + 28, 24 + offset, 4);
+	fortuna_read(unenc_query + 56 + offset, padding_len, &prng);
+	char len = 56 + offset + padding_len;
+	convert_message(unenc_query, enc_query, len, 0);
+	send_query(enc_query, len + 24);
+}
+
 void set_typing(int cons, int add) {
 	if (!current_peer || memcmp(myself.id, current_peer->id, 8) == 0) return;
-	BYTE unenc_query[80];
-	BYTE enc_query[104];
+	BYTE unenc_query[112];
+	BYTE enc_query[136];
 	internal_header(unenc_query, true);
 	write_le(unenc_query + 32, 0x58943ee2, 4);
-	memset(unenc_query + 36, 0, 4);
+	bool has_topic = current_peer->is_forum && current_peer->active_topic_id > 0;
+	write_le(unenc_query + 36, has_topic ? 1 : 0, 4);
 	char offset = place_peer(unenc_query + 40, current_peer, true) + 40;
+	if (has_topic) {
+		write_le(unenc_query + offset, current_peer->active_topic_id, 4);
+		offset += 4;
+	}
 	write_le(unenc_query + offset, cons, 4);
 	if (add == 4) memset(unenc_query + offset + 4, 0, 4);
 	offset += add + 4;
@@ -685,19 +905,91 @@ void set_typing(int cons, int add) {
 }
 
 void make_seen(Message* message) {
-	BYTE unenc_query[80];
-	BYTE enc_query[104];
-	char peer_len = place_peer(unenc_query + 36, current_peer, (current_peer->type == 2) ? false : true);
-	char padding_len = get_padding(40+peer_len);
-	char len = 40 + peer_len + padding_len;
+	if (!message || !current_peer) return;
+	BYTE unenc_query[96];
+	BYTE enc_query[120];
+	bool is_forum_topic = (current_peer->is_forum && current_peer->active_topic_id > 0);
+	char peer_len = place_peer(unenc_query + 36, current_peer, is_forum_topic ? true : ((current_peer->type == 2) ? false : true));
+	char len_data = 36 + peer_len;
+	if (is_forum_topic) {
+		write_le(unenc_query + 32, 0xf731a9f4, 4); // messages.readDiscussion
+		write_le(unenc_query + len_data, current_peer->active_topic_id, 4); // topic root id
+		len_data += 4;
+		write_le(unenc_query + len_data, message->id, 4); // read_max_id
+		len_data += 4;
+	} else {
+		write_le(unenc_query + 32, (current_peer->type == 2) ? 0xcc104937 : 0xe306d3a, 4);
+		write_le(unenc_query + len_data, message->id, 4);
+		len_data += 4;
+	}
+	char padding_len = get_padding(len_data);
+	char len = len_data + padding_len;
 	internal_header(unenc_query, true);
-	write_le(unenc_query + 28, len-32-padding_len, 4);
-	write_le(unenc_query + 32, (current_peer->type == 2) ? 0xcc104937 : 0xe306d3a, 4);
-	write_le(unenc_query + 36 + peer_len, message->id, 4);
-	fortuna_read(unenc_query + 40 + peer_len, padding_len, &prng);
+	write_le(unenc_query + 28, len - 32 - padding_len, 4);
+	fortuna_read(unenc_query + len_data, padding_len, &prng);
 	convert_message(unenc_query, enc_query, len, 0);
-	send_query(enc_query, len+24);
+	send_query(enc_query, len + 24);
 	message->seen = true;
+}
+
+void mark_message_seen(Message* message, bool emit_network) {
+	if (!message || message->outgoing || message->seen) return;
+	if (emit_network) make_seen(message);
+	else message->seen = true;
+	if (!current_peer) return;
+
+	if (current_peer->is_forum) {
+		ForumTopic* ft = find_topic(current_peer, current_peer->active_topic_id);
+		if (ft) {
+			if (message->id > ft->read_inbox_max_id) ft->read_inbox_max_id = message->id;
+			if (ft->unread_count > 0) ft->unread_count--;
+		}
+		InvalidateRect(hComboBoxTopics, NULL, TRUE);
+	}
+	if (current_peer->unread_msgs_count > 0) {
+		current_peer->unread_msgs_count--;
+		if (!is_peer_muted(current_peer) && total_unread_msgs_count > 0) update_total_unread_msgs_count(-1);
+		InvalidateRect(hComboBoxChats, NULL, TRUE);
+	}
+}
+
+void mark_active_chat_seen(int specific_msg_id) {
+	if (!current_peer) return;
+	int max_unread_id = specific_msg_id;
+	for (int i = (int)messages.size() - 1; i >= 0; i--) {
+		if (!messages[i].outgoing && !messages[i].seen) {
+			if (messages[i].id > max_unread_id) max_unread_id = messages[i].id;
+			messages[i].seen = true;
+		}
+	}
+	if (max_unread_id > 0) {
+		Message dummy;
+		memset(&dummy, 0, sizeof(dummy));
+		dummy.id = max_unread_id;
+		make_seen(&dummy);
+	}
+
+	int dec = 0;
+	if (current_peer->is_forum && current_peer->active_topic_id > 0) {
+		ForumTopic* ft = find_topic(current_peer, current_peer->active_topic_id);
+		if (ft) {
+			if (max_unread_id > ft->read_inbox_max_id) ft->read_inbox_max_id = max_unread_id;
+			dec = ft->unread_count < current_peer->unread_msgs_count ? ft->unread_count : current_peer->unread_msgs_count;
+			ft->unread_count = 0;
+			ft->unread_mentions_count = 0;
+		}
+		InvalidateRect(hComboBoxTopics, NULL, TRUE);
+	} else dec = current_peer->unread_msgs_count;
+
+	if (dec > 0) {
+		current_peer->unread_msgs_count -= dec;
+		if (!is_peer_muted(current_peer) && total_unread_msgs_count > 0) {
+			int total_dec = dec > total_unread_msgs_count ? total_unread_msgs_count : dec;
+			update_total_unread_msgs_count(-total_dec);
+		}
+		InvalidateRect(hComboBoxChats, NULL, TRUE);
+	}
+	remove_notification();
 }
 
 void update_positions(int diff, int pos, int new_links) {
@@ -790,14 +1082,20 @@ int replace_in_chat(FINDTEXTEX* ft, CHARRANGE* cr, wchar_t* replacement, HBITMAP
 			if (addmsg) {
 				message_handler(true, rf->message, false, false, true);
 				if (si.nPos >= (int)(si.nMax - si.nPage) - 15) SendMessage(chat, WM_VSCROLL, SB_BOTTOM, 0);
-				ft->chrg.cpMin = messages[rf->i+1].end_char + replying_len + 1;
-				ft->chrg.cpMax = messages[rf->i+1].end_char + replying_len + 2;
+				if (rf->i + 1 < (int)messages.size()) {
+					ft->chrg.cpMin = messages[rf->i+1].end_char + replying_len + 1;
+					ft->chrg.cpMax = messages[rf->i+1].end_char + replying_len + 2;
+				}
 			}
-			diff = set_reply(addmsg ? 0 : rf->j, messages[rf->i+addmsg].end_char + replying_len + 1, SendMessage(chat, EM_FINDTEXTEX, FR_DOWN, (LPARAM)ft) == -1 ? (BYTE*)-1 : NULL, true);
+			if (rf->i + addmsg < (int)messages.size()) {
+				diff = set_reply(addmsg ? 0 : rf->j, messages[rf->i+addmsg].end_char + replying_len + 1, SendMessage(chat, EM_FINDTEXTEX, FR_DOWN, (LPARAM)ft) == -1 ? (BYTE*)-1 : NULL, true);
+			}
 			if (addmsg) delete_message(0, false);
-			messages[rf->i].end_footer += diff;
-			messages[rf->i].start_reactions += diff;
-			messages[rf->i].reply_needed = 0;
+			if (rf->i < (int)messages.size()) {
+				messages[rf->i].end_footer += diff;
+				messages[rf->i].start_reactions += diff;
+				messages[rf->i].reply_needed = 0;
+			}
 			drawchat = true;
 		}
 
@@ -836,12 +1134,50 @@ int replace_in_chat(FINDTEXTEX* ft, CHARRANGE* cr, wchar_t* replacement, HBITMAP
 	} else return 0;
 }
 
-int array_find(BYTE* buf, BYTE* find, int find_len, int find_count) {
-	for (int i = 0; ; i += 4) {
+int array_find(BYTE* buf, BYTE* find, int find_len, int find_count, int max_len) {
+	if (!buf || !find || find_len <= 0 || max_len <= 0) return -1;
+	for (int i = 0; i + find_len <= max_len; i += 4) {
 		for (int j = 0; j < find_count; j++) {
 			if (memcmp(buf + i, find + j * find_len, find_len) == 0) return i;
 		}
 	}
+	return -1;
+}
+
+int parse_chat_participants(BYTE* buf, int offset, int chat_users_count, std::vector<Peer>* chat_users, int max_len) {
+	if (!buf || !chat_users || chat_users_count <= 0 || max_len <= offset) return offset;
+	BYTE user_cons[4];
+	write_le(user_cons, TL_USER, 4);      // user (Layer 225)
+
+	int user_pos = offset;
+	for (int j = 0; j < chat_users_count; j++) {
+		if (user_pos + 4 >= max_len) break;
+		int found = array_find(buf + user_pos + 4, user_cons, 4, 1, max_len - (user_pos + 4));
+		if (found < 0) break;
+		user_pos += found + 4;
+		if (user_pos + 32 > max_len) break;
+		Peer peer;
+		memset(&peer, 0, sizeof(Peer));
+		peer.type = 0;
+		set_peer_info(buf + user_pos, &peer, false);
+		chat_users->push_back(peer);
+		if (offset + 4 <= max_len) {
+			offset += (read_le(buf + offset, 4) == 0xe46bcee4) ? 12 : 24;
+		} else {
+			break;
+		}
+	}
+	return offset;
+}
+
+Peer* get_peer_by_id(const BYTE* id) {
+	if (!id) return NULL;
+	if (read_le(myself.id, 8) != 0 && memcmp(myself.id, id, 8) == 0) return &myself;
+	if (current_peer && memcmp(current_peer->id, id, 8) == 0) return current_peer;
+	for (int i = 0; i < peers_count; i++) {
+		if (memcmp(peers[i].id, id, 8) == 0) return &peers[i];
+	}
+	return NULL;
 }
 
 int place_peer(BYTE* unenc_query, Peer* peer, bool peer_name) {
@@ -1169,9 +1505,18 @@ int set_reply(int i, int start_footer, BYTE* quote_text, bool setformat) {
 	return written_info;
 }
 
+const wchar_t* get_topic_title(ForumTopic* topic) {
+	if (!topic) return L"";
+	return (topic->title && topic->title[0] && !topic->title_missing) ? topic->title : L"General";
+}
+
 void status_bar_status(Peer* peer) {
+	if (!peer) {
+		SendMessage(hStatus, SB_SETTEXTA, 0, (LPARAM)"");
+		return;
+	}
 	if (peer->type == 0) {
-		swprintf(status_str, L"%s ", peer->name);
+		swprintf(status_str, L"%s ", peer->name ? peer->name : L"");
 		switch (peer->online) {
 		case -1:
 			SendMessage(hStatus, SB_SETTEXTA, 0, (LPARAM)"");
@@ -1200,7 +1545,7 @@ void status_bar_status(Peer* peer) {
 			break;
 		}
 	} else if (peer->type == 1) {
-		int count = peer->chat_users->size();
+		int count = peer->chat_users ? peer->chat_users->size() : 0;
 		get_lang_string("s_par", lang_str, NULL);
 		swprintf(status_str, lang_str, count);
 	} else {
@@ -1213,7 +1558,19 @@ void status_bar_status(Peer* peer) {
 			swprintf(status_str, lang_str, count);
 		}
 	}
-	SendMessage(hStatus, SB_SETTEXTA, 0 | SBT_OWNERDRAW, wcslen(peer->name));
+	if (peer->is_forum && peer->active_topic_id > 0) {
+		ForumTopic* at = find_topic(peer, peer->active_topic_id);
+		if (at) {
+			int cur_len = wcslen(status_str);
+			int avail = 99 - cur_len;
+			if (avail > 0) {
+				const wchar_t* suffix = at->closed ? L" [Closed]" : (at->pinned ? L" [Pinned]" : L"");
+				_snwprintf(status_str + cur_len, avail, L" | %s%s", get_topic_title(at), suffix);
+				status_str[99] = 0;
+			}
+		}
+	}
+	SendMessage(hStatus, SB_SETTEXTA, 0 | SBT_OWNERDRAW, peer->name ? wcslen(peer->name) : 0);
 }
 
 void user_status_updated(BYTE* userStatus, Peer* peer) {
@@ -1362,17 +1719,31 @@ void get_channel_difference(Peer* peer) {
 }
 
 void get_peerid_from_msg(BYTE* unenc_response, BYTE** id, BYTE** msg_id) {
-	int offset = 0;
-	bool service = (read_le(unenc_response + offset, 4) == 0xd3d28540) ? true : false;
-	if (service) message_handler(true, unenc_response + offset, false, false, false); // for themes
-	int flags_msg = read_le(unenc_response + offset + 4, 4);
-	if (service) offset += 12;
-	else offset += 16;
-	if (msg_id) *msg_id = &unenc_response[offset-4];
+	int cons = read_le(unenc_response, 4);
+	if (cons == TL_MESSAGE_EMPTY) {
+		int flags = read_le(unenc_response + 4, 4);
+		if (msg_id) *msg_id = &unenc_response[8];
+		if (id) *id = (flags & (1 << 0)) ? &unenc_response[16] : NULL;
+		return;
+	}
+	bool service = (cons == TL_MESSAGE_SERVICE);
+	if (service && msg_id) message_handler(true, unenc_response, false, false, false); // for themes
+	int flags_msg = read_le(unenc_response + 4, 4);
+	int flags_msg2 = 0;
+	if (!service) flags_msg2 = read_le(unenc_response + 8, 4);
+	int offset = service ? 12 : 16;
+	if (msg_id) *msg_id = &unenc_response[offset - 4];
 	if (flags_msg & (1 << 8)) offset += 12;
 	if (flags_msg & (1 << 29)) offset += 4;
-	offset += 4;
-	*id = &unenc_response[offset];
+	if (!service && (flags_msg2 & (1 << 12))) offset += tlstr_len(unenc_response + offset, true);
+	if (id) *id = &unenc_response[offset + 4];
+}
+
+int get_msg_id_from_raw(BYTE* message) {
+	if (!message) return 0;
+	int cons = read_le(message, 4);
+	if (cons == TL_MESSAGE_EMPTY || cons == TL_MESSAGE_SERVICE) return read_le(message + 8, 4);
+	return read_le(message + 12, 4);
 }
 
 HBITMAP jpg_to_bmp(BYTE* myjpg, int myjpg_size) {
@@ -1405,7 +1776,6 @@ void get_full_peer(Peer* peer) {
 		}
 		if (peer->reaction_list && peer->reaction_list != &reaction_list) {
 			for (int i = 0; i < peer->reaction_list->size(); i++) free(peer->reaction_list->at(i));
-			peer->reaction_list->clear();
 			delete peer->reaction_list;
 			peer->reaction_list = &reaction_list;
 		}
@@ -1558,7 +1928,11 @@ int set_reactions(BYTE* reactions, Message* message_footer, std::vector<int>* fo
 	int count = read_le(reactions, 4);
 	int offset = 4;
 	bool firstemojiset = false;
-	if (!message_footer) message_footer = &messages[read_le(reactions - 4, 4)];
+	if (!message_footer) {
+		int idx = read_le(reactions - 4, 4);
+		if (idx >= 0 && idx < (int)messages.size()) message_footer = &messages[idx];
+		else return 0;
+	}
 	for (int i = 0; i < count; i++) {
 		bool set = false;
 		if (reactions[offset + 4] == 1) {
@@ -1640,6 +2014,7 @@ void update_pts(int new_pts) {
 }
 
 void peer_set_name(BYTE* unenc_response, wchar_t** name, char type) {
+	if (!unenc_response) return;
 	if (type == 0) {
 		int flags = read_le(unenc_response + 4, 4);
 		int offset = 20;
@@ -1648,9 +2023,15 @@ void peer_set_name(BYTE* unenc_response, wchar_t** name, char type) {
 		else *name = read_string(unenc_response + offset, NULL);
 	} else if (type == 1) *name = read_string(unenc_response + 16, NULL);
 	else {
-		int flags = read_le(unenc_response + 4, 4);
-		if (flags & (1 << 13)) unenc_response += 8;
-		*name = read_string(unenc_response + 20, NULL);
+		int cons = read_le(unenc_response, 4);
+		if (cons == TL_CHANNEL_FORBIDDEN) {
+			*name = read_string(unenc_response + 24, NULL);
+		} else {
+			int flags = read_le(unenc_response + 4, 4);
+			int offset = 20;
+			if (flags & (1 << 13)) offset += 8;
+			*name = read_string(unenc_response + offset, NULL);
+		}
 	}
 }
 
@@ -1717,15 +2098,109 @@ void send_ping(DCInfo* dcInfo) {
 	send_query(dcInfo, enc_query, 88);
 }
 
+static wchar_t* get_winver() {
+	static OSVERSIONINFOEX osviex;
+	static OSVERSIONINFO osvi;
+	static wchar_t winver_buf[64] = {0};
+	if (winver_buf[0] != 0) return winver_buf;
+
+	osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFO);
+	GetVersionEx(&osvi);
+	bool server = false;
+	const wchar_t* winver = NULL;
+	if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT && (osvi.dwMajorVersion > 4 || wcscmp(osvi.szCSDVersion, L"Service Pack 6") == 0)) {
+		osviex.dwOSVersionInfoSize = sizeof(OSVERSIONINFOEX);
+		GetVersionEx((OSVERSIONINFO*)&osviex);
+		if (osviex.wProductType == VER_NT_SERVER) server = true;
+	}
+	if (osvi.dwMajorVersion == 3) {
+		if (osvi.dwMinorVersion == 10) winver = L"Windows NT 3.1";
+		else if (osvi.dwMinorVersion == 50) winver = L"Windows NT 3.5";
+		else if (osvi.dwMinorVersion == 51) winver = L"Windows NT 3.51";
+	} else if (osvi.dwMajorVersion == 4) {
+		if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT) {
+			if (server) winver = L"Windows NT 4.0 Server";
+			else winver = L"Windows NT 4.0";
+		} else if (osvi.dwMinorVersion == 0) winver = L"Windows 95";
+		else if (osvi.dwMinorVersion == 10) {
+			if (wcscmp(osvi.szCSDVersion, L" A ") != 0) winver = L"Windows 98 FE";
+			else winver = L"Windows 98 SE";
+		} else if (osvi.dwMinorVersion == 90) winver = L"Windows ME";
+	} else if (osvi.dwMajorVersion == 5) {
+		if (osvi.dwMinorVersion == 0) {
+			if (server) winver = L"Windows 2000 Server";
+			else winver = L"Windows 2000";
+		} else if (osvi.dwMinorVersion == 1) winver = L"Windows XP";
+		else if (osvi.dwMinorVersion == 2) winver = L"Windows Server 2003";
+	} else if (osvi.dwMajorVersion == 6) {
+		if (osvi.dwMinorVersion == 0) {
+			if (server) winver = L"Windows Server 2008";
+			else winver = L"Windows Vista";
+		} else if (osvi.dwMinorVersion == 1) {
+			if (server) winver = L"Windows Server 2008 R2";
+			else winver = L"Windows 7";
+		} else if (osvi.dwMinorVersion == 2) {
+			if (server) winver = L"Windows Server 2012 or above";
+			else winver = L"Windows 8 or above";
+		}
+	}
+	if (winver == NULL) {
+		if (server) winver = L"Windows Server";
+		else winver = L"Windows";
+	}
+	wcscpy(winver_buf, winver);
+	return winver_buf;
+}
+
+int write_init_connection(BYTE* buf) {
+	int offset = 0;
+	write_le(buf + offset, TL_INVOKE_WITH_LAYER, 4); offset += 4;
+	write_le(buf + offset, MTPROTO_LAYER, 4); offset += 4;
+	write_le(buf + offset, TL_INIT_CONNECTION, 4); offset += 4;
+	memset(buf + offset, 0, 4); offset += 4;
+	write_le(buf + offset, 27752131, 4); offset += 4;
+
+	wchar_t pc_name[MAX_COMPUTERNAME_LENGTH + 1];
+	DWORD size = sizeof(pc_name);
+	if (!GetComputerName(pc_name, &size)) wcscpy(pc_name, L"PC");
+	write_string(buf + offset, pc_name);
+	offset += tlstr_len(buf + offset, true);
+
+	write_string(buf + offset, get_winver());
+	offset += tlstr_len(buf + offset, true);
+
+	write_string(buf + offset, version ? version : L"1.0.4");
+	offset += tlstr_len(buf + offset, true);
+
+	write_string(buf + offset, L"en");
+	offset += tlstr_len(buf + offset, true);
+
+	write_string(buf + offset, L"tdesktop");
+	offset += tlstr_len(buf + offset, true);
+
+	write_string(buf + offset, L"en");
+	offset += tlstr_len(buf + offset, true);
+
+	return offset;
+}
+
+void send_init_connection(DCInfo* dcInfo) {
+	BYTE unenc_query[320];
+	BYTE enc_query[344];
+	internal_header(dcInfo, unenc_query, true);
+	int offset = 32 + write_init_connection(unenc_query + 32);
+	write_le(unenc_query + offset, TL_HELP_GET_CONFIG, 4);
+	offset += 4;
+	write_le(unenc_query + 28, offset - 32, 4);
+	int padding_len = get_padding(offset);
+	fortuna_read(unenc_query + offset, padding_len, &prng);
+	offset += padding_len;
+	convert_message(dcInfo, unenc_query, enc_query, offset, 0);
+	send_query(dcInfo, enc_query, offset + 24);
+}
+
 void get_config() {
-	BYTE unenc_query[48];
-	BYTE enc_query[72];
-	internal_header(unenc_query, true);
-	write_le(unenc_query + 28, 4, 4);
-	write_le(unenc_query + 32, 0xc4f9186b, 4);
-	fortuna_read(unenc_query + 36, 12, &prng);
-	convert_message(unenc_query, enc_query, 48, 0);
-	send_query(enc_query, 72);
+	send_init_connection(&dcInfoMain);
 }
 
 void get_unknown_custom_emojis() {
@@ -1765,47 +2240,213 @@ void exit_telegacy() {
 
 int save_dcs(BYTE* unenc_response, BYTE* this_dc) {
 	int dc_count = read_le(unenc_response, 4);
-	FILE* f = _wfopen(get_path(appdata_path, L"DCs.dat"), L"wb");
-	fwrite(this_dc, 1, 4, f); // this dc
-	fseek(f, 8, SEEK_SET);
+	FILE* f = _wfopen(get_path(appdata_path, L"DCs.dat"), L"rb+");
+	if (!f) {
+		f = _wfopen(get_path(appdata_path, L"DCs.dat"), L"wb+");
+		if (f) {
+			int def_this_dc = read_le(this_dc, 4);
+			int def_dc_count = 5;
+			fwrite(&def_this_dc, 4, 1, f);
+			fwrite(&def_dc_count, 4, 1, f);
+			static const char* init_dc_ips[] = {
+				"149.154.175.55",  // DC 1
+				"149.154.167.50",  // DC 2
+				"149.154.175.100", // DC 3
+				"149.154.167.92",  // DC 4
+				"91.108.56.122"    // DC 5
+			};
+			int def_port = 443;
+			for (int d = 0; d < 5; d++) {
+				char ip_buf[16] = {0};
+				strncpy(ip_buf, init_dc_ips[d], 15);
+				fwrite(ip_buf, 1, 16, f);
+				fwrite(&def_port, 4, 1, f);
+			}
+		}
+	}
+	if (f) {
+		fseek(f, 0, SEEK_SET);
+		fwrite(this_dc, 1, 4, f); // this dc
+	}
 	int offset = 4;
-	int actual_dc_count = 0;
 	for (int i = 0; i < dc_count; i++) {
 		int flags = read_le(unenc_response + offset + 4, 4);
-		if (flags) offset += 12 + tlstr_len(unenc_response + offset + 12, true);
-		else {
+		int dc_id = read_le(unenc_response + offset + 8, 4);
+		int ip_len = unenc_response[offset + 12];
+		int ip_str_len = tlstr_len(unenc_response + offset + 12, true);
+		int port = read_le(unenc_response + offset + 12 + ip_str_len, 4);
+		if ((flags & 0x0B) == 0 && dc_id >= 1 && dc_id <= 5 && ip_len > 0 && ip_len < 16 && port > 0 && f) {
 			char ip[16] = {0};
-			memcpy(ip, unenc_response + offset + 13, unenc_response[offset + 12]);
-			offset += 12 + tlstr_len(unenc_response + offset + 12, true);
+			memcpy(ip, unenc_response + offset + 13, ip_len);
+			fseek(f, 8 + (dc_id - 1) * 20, SEEK_SET);
 			fwrite(ip, 1, 16, f);
-			fwrite(unenc_response + offset, 1, 4, f);
-			actual_dc_count++;
+			fwrite(&port, 4, 1, f);
 		}
-		offset += 4;
+		offset += 16 + ip_str_len;
 		if (flags & (1 << 10)) offset += tlstr_len(unenc_response + offset, true);
 	}
-	fseek(f, 4, SEEK_SET);
-	fwrite(&actual_dc_count, 1, 4, f); // dc count
-	fclose(f);
+	if (f) fclose(f);
 	return offset;
 }
 
-void apply_notifysettings(BYTE* unenc_response, int* mute_until, __int64 id) {
+void apply_notifysettings(BYTE* unenc_response, int* mute_until, bool* notifications_muted, __int64 id) {
 	int notify_flags = read_le(unenc_response + 4, 4);
 	int offset_dlg = 8;
-	if (notify_flags & (1 << 0)) offset_dlg += 4;
-	if (notify_flags & (1 << 1)) offset_dlg += 4;
-	if (notify_flags & (1 << 2)) *mute_until = read_le(unenc_response + offset_dlg, 4);
-	else *mute_until = 0;
-	if (*mute_until && *mute_until != 2147483647) {
-		int time_diff = *mute_until - current_time();
-		if (time_diff > 0) {
-			UnmuteTimer ut;
-			ut.peer_id = id;
-			ut.timer_id = 50 + unmuteTimers.size();
-			unmuteTimers.push_back(ut);
-			SetTimer(hMain, ut.timer_id, time_diff * 1000, NULL);
-		} else *mute_until = 0;
+	if (NOTIFY_HAS_SHOW_PREVIEWS(notify_flags)) offset_dlg += 4;
+	if (NOTIFY_HAS_SILENT(notify_flags)) {
+		int silent_cons = read_le(unenc_response + offset_dlg, 4);
+		if (notifications_muted) {
+			if (silent_cons == TL_BOOL_TRUE) *notifications_muted = true;
+			else if (silent_cons == TL_BOOL_FALSE) *notifications_muted = false;
+		}
+		offset_dlg += 4;
+	}
+	if (NOTIFY_HAS_MUTE_UNTIL(notify_flags)) {
+		int mute_val = read_le(unenc_response + offset_dlg, 4);
+		if (mute_until) {
+			if (mute_val > current_time()) {
+				*mute_until = mute_val;
+				if (*mute_until != TL_MUTE_FOREVER) {
+					int time_diff = *mute_until - current_time();
+					if (time_diff > 0) {
+						UnmuteTimer ut;
+						ut.peer_id = id;
+						ut.timer_id = 50 + unmuteTimers.size();
+						unmuteTimers.push_back(ut);
+						SetTimer(hMain, ut.timer_id, time_diff * 1000, NULL);
+					} else *mute_until = notifications_muted ? -1 : 0;
+				}
+			} else {
+				*mute_until = notifications_muted ? -1 : 0;
+			}
+		}
+		offset_dlg += 4;
+	} else if (mute_until) *mute_until = 0;
+}
+
+struct NotificationContext {
+	BYTE peer_id[8];
+	int topic_id;
+	int message_id;
+};
+
+int pending_notif_msg_id = 0;
+static NotificationContext active_balloon_ctx = {0};
+
+int get_message_topic_id(BYTE* msgrpl, Peer* peer) {
+	if (!msgrpl) return 1;
+	if (!peer) peer = current_peer;
+	if (read_le(msgrpl, 4) == TL_REPLY_STORY_HEADER) return 1;
+	int rflags = read_le(msgrpl + 4, 4);
+	if (rflags & (1 << 1)) {
+		int roff = 8;
+		if (rflags & (1 << 4)) roff += 4;
+		if (rflags & (1 << 0)) roff += 12;
+		if (rflags & (1 << 5)) roff += msgfwd_offset(msgrpl + roff);
+		if (rflags & (1 << 8)) roff += messagemedia_offset(msgrpl + roff);
+		int top_id = read_le(msgrpl + roff, 4);
+		if (top_id > 0) return top_id;
+	}
+	if (rflags & (1 << 4)) {
+		int rmsg_id = read_le(msgrpl + 8, 4);
+		if (rflags & (1 << 3)) return rmsg_id > 0 ? rmsg_id : 1;
+		if (peer && peer->is_forum && find_topic(peer, rmsg_id)) return rmsg_id;
+	}
+	return 1;
+}
+
+static void select_topic_by_id(int topic_id) {
+	if (!current_peer || !current_peer->is_forum) return;
+	if (hComboBoxTopics && IsWindow(hComboBoxTopics)) {
+		int count = SendMessage(hComboBoxTopics, CB_GETCOUNT, 0, 0);
+		for (int t = 0; t < count; t++) {
+			int tid = (int)SendMessage(hComboBoxTopics, CB_GETITEMDATA, t, 0);
+			if (tid == topic_id) {
+				if (SendMessage(hComboBoxTopics, CB_GETCURSEL, 0, 0) != t) {
+					SendMessage(hComboBoxTopics, CB_SETCURSEL, t, 0);
+					SendMessage(hMain, WM_COMMAND, MAKEWPARAM(9, CBN_SELCHANGE), (LPARAM)hComboBoxTopics);
+				}
+				return;
+			}
+		}
+	}
+	current_peer->active_topic_id = topic_id;
+	current_peer->requested_topic_id = topic_id;
+}
+
+static void navigate_to_notification(NotificationContext* ctx) {
+	if (!ctx) return;
+	BYTE target_peer_id[8];
+	memcpy(target_peer_id, ctx->peer_id, 8);
+	int target_topic_id = ctx->topic_id;
+	int target_msg_id = ctx->message_id;
+
+	bool need_async_history = false;
+	bool found = false;
+	if (current_peer && memcmp(current_peer->id, target_peer_id, 8) == 0) {
+		found = true;
+		if (current_peer->is_forum && target_topic_id > 0 && current_peer->active_topic_id != target_topic_id) {
+			need_async_history = true;
+			select_topic_by_id(target_topic_id);
+		} else {
+			SendMessage(chat, WM_VSCROLL, SB_BOTTOM, 0);
+			SendMessage(chat, WM_VSCROLL, MAKELONG(SB_ENDSCROLL, 0), 0);
+		}
+	}
+	if (!found) for (int i = 0; i < current_folder->count; i++) {
+		if (memcmp(target_peer_id, peers[current_folder->peers[i]].id, 8) == 0) {
+			Peer* p = &peers[current_folder->peers[i]];
+			if (p->is_forum && target_topic_id > 0) {
+				p->requested_topic_id = target_topic_id;
+				p->active_topic_id = target_topic_id;
+			}
+			need_async_history = true;
+			SendMessage(hComboBoxChats, CB_SETCURSEL, i, 0);
+			SendMessage(hMain, WM_COMMAND, MAKEWPARAM(3, CBN_SELCHANGE), (LPARAM)hComboBoxChats);
+			found = true;
+			break;
+		}
+	}
+	if (!found && current_folder != &folders[0]) for (int i = 0; i < folders[0].count; i++) {
+		if (memcmp(target_peer_id, peers[folders[0].peers[i]].id, 8) == 0) {
+			Peer* p = &peers[folders[0].peers[i]];
+			if (p->is_forum && target_topic_id > 0) {
+				p->requested_topic_id = target_topic_id;
+				p->active_topic_id = target_topic_id;
+			}
+			need_async_history = true;
+			SendMessage(hComboBoxFolders, CB_SETCURSEL, 0, 0);
+			SendMessage(hMain, WM_COMMAND, MAKEWPARAM(2, CBN_SELCHANGE), (LPARAM)hComboBoxFolders);
+			SendMessage(hComboBoxChats, CB_SETCURSEL, i, 0);
+			SendMessage(hMain, WM_COMMAND, MAKEWPARAM(3, CBN_SELCHANGE), (LPARAM)hComboBoxChats);
+			found = true;
+			break;
+		}
+	}
+	if (found) {
+		bring_me_to_life();
+		if (need_async_history) {
+			pending_notif_msg_id = target_msg_id;
+		} else {
+			int found_msg_idx = -1;
+			if (target_msg_id > 0) {
+				for (int m = (int)messages.size() - 1; m >= 0; m--) {
+					if (messages[m].id == target_msg_id) {
+						found_msg_idx = m;
+						break;
+					}
+				}
+			}
+			if (found_msg_idx >= 0) {
+				SendMessage(chat, EM_SETSEL, messages[found_msg_idx].start_char, messages[found_msg_idx].end_footer);
+				SendMessage(chat, EM_SCROLLCARET, 0, 0);
+			} else {
+				SendMessage(chat, WM_VSCROLL, SB_BOTTOM, 0);
+				SendMessage(chat, WM_VSCROLL, MAKELONG(SB_ENDSCROLL, 0), 0);
+			}
+
+			mark_active_chat_seen(target_msg_id);
+		}
 	}
 }
 
@@ -1822,77 +2463,89 @@ void remove_notification() {
 		current_notification = NULL;
 	}
 	memset(notification_peer_id, 0, 8);
+	memset(&active_balloon_ctx, 0, sizeof(NotificationContext));
 	InvalidateRect(hComboBoxChats, NULL, FALSE);
 }
 
 void click_on_notification() {
-	bool found = false;
-	if (current_peer && memcmp(current_peer->id, notification_peer_id, 8) == 0) {
-		found = true;
-		SendMessage(chat, WM_VSCROLL, SB_BOTTOM, 0);
-		SendMessage(chat, WM_VSCROLL, MAKELONG(SB_ENDSCROLL, 0), 0);
-		remove_notification();
+	navigate_to_notification(&active_balloon_ctx);
+	remove_notification();
+}
+
+struct NotifData {
+	NotificationContext ctx;
+	wchar_t title[64];
+	wchar_t text[256];
+	RECT rcName;
+	RECT rcMsg;
+};
+
+static void draw_notif_str(HDC hdc, const wchar_t* str, RECT* rc, UINT fmt, HFONT hFont, bool bold) {
+	if (string_has_cyrillic(str)) {
+		LOGFONT lf = {0};
+		GetObject(hFont, sizeof(lf), &lf);
+		lf.lfCharSet = RUSSIAN_CHARSET;
+		if (bold) lf.lfWeight = FW_BOLD;
+		wcscpy(lf.lfFaceName, L"Arial");
+		HFONT hCyr = CreateFontIndirect(&lf);
+		HGDIOBJ old = hCyr ? SelectObject(hdc, hCyr) : NULL;
+		char ansi[1024];
+		int n = WideCharToMultiByte(1251, 0, str, -1, ansi, sizeof(ansi), NULL, NULL);
+		if (n > 1) DrawTextA(hdc, ansi, n - 1, rc, fmt);
+		else DrawTextW(hdc, str, -1, rc, fmt);
+		if (old) SelectObject(hdc, old);
+		if (hCyr) DeleteObject(hCyr);
+	} else {
+		HGDIOBJ old = SelectObject(hdc, hFont);
+		DrawTextW(hdc, str, -1, rc, fmt);
+		SelectObject(hdc, old);
 	}
-	if (!found) for (int i = 0; i < current_folder->count; i++) {
-		if (memcmp(notification_peer_id, peers[current_folder->peers[i]].id, 8) == 0) {
-			SendMessage(hComboBoxChats, CB_SETCURSEL, i, 0);
-			SendMessage(hMain, WM_COMMAND, MAKEWPARAM(3, CBN_SELCHANGE), (LPARAM)hComboBoxChats);
-			found = true;
-			break;
-		}
-	}
-	if (!found && current_folder != &folders[0]) for (int i = 0; i < folders[0].count; i++) {
-		if (memcmp(notification_peer_id, peers[folders[0].peers[i]].id, 8) == 0) {
-			SendMessage(hComboBoxFolders, CB_SETCURSEL, 0, 0);
-			SendMessage(hMain, WM_COMMAND, MAKEWPARAM(2, CBN_SELCHANGE), (LPARAM)hComboBoxFolders);
-			SendMessage(hComboBoxChats, CB_SETCURSEL, i, 0);
-			SendMessage(hMain, WM_COMMAND, MAKEWPARAM(3, CBN_SELCHANGE), (LPARAM)hComboBoxChats);
-			found = true;
-			break;
-		}
-	}
-	if (found) bring_me_to_life();
 }
 
 INT_PTR CALLBACK DlgProcNotification(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
+	switch (msg) {
 	case WM_INITDIALOG: {
-		NOTIFYICONDATAV2* nid = (NOTIFYICONDATAV2*)lParam;
+		NotifData* d = (NotifData*)lParam;
+		SetWindowLong(hDlg, GWL_USERDATA, (LONG)d);
 		HDC hdc = GetDC(hDlg);
-		SetBkColor(hdc, colors[2]);
-		SetTextColor(hdc, colors[3]);
-
 		LOGFONT lf;
-		GetObject(hFonts[2], sizeof(LOGFONT), &lf);
+		GetObject(hFonts[2], sizeof(lf), &lf);
 		lf.lfWeight = FW_BOLD;
-		HFONT hFontBold = CreateFontIndirect(&lf);
-
-		RECT rcName = {10, 10, 300, 0};
-		HFONT oldFont = (HFONT)SelectObject(hdc, hFontBold);
-		DrawText(hdc, nid->szInfoTitle, -1, &rcName, DT_WORDBREAK | DT_CALCRECT);
-
-		RECT rcMsg = {10, rcName.bottom + 5, 300, 0};
-		SelectObject(hdc, hFonts[2]);
-		DrawText(hdc, nid->szInfo, -1, &rcMsg, DT_WORDBREAK | DT_CALCRECT);
-
-		int width = (rcMsg.right > rcName.right ? rcMsg.right : rcName.right) + 15;
-		int height = rcMsg.bottom + 15;
+		HFONT hBold = CreateFontIndirect(&lf);
+		SetRect(&d->rcName, 10, 10, 300, 0);
+		draw_notif_str(hdc, d->title, &d->rcName, DT_WORDBREAK | DT_CALCRECT, hBold, true);
+		SetRect(&d->rcMsg, 10, d->rcName.bottom + 5, 300, 0);
+		draw_notif_str(hdc, d->text, &d->rcMsg, DT_WORDBREAK | DT_CALCRECT, hFonts[2], false);
+		ReleaseDC(hDlg, hdc);
+		DeleteObject(hBold);
+		int w = (d->rcMsg.right > d->rcName.right ? d->rcMsg.right : d->rcName.right) + 15;
+		int h = d->rcMsg.bottom + 15;
 		RECT work;
 		SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0);
-		int x = work.right - width - 10;
-		int y = work.bottom - height - 10;
-		SetWindowPos(hDlg, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-
-		SelectObject(hdc, hFontBold);
-		DrawText(hdc, nid->szInfoTitle, -1, &rcName, DT_WORDBREAK);
-		SelectObject(hdc, hFonts[2]);
-		DrawText(hdc, nid->szInfo, -1, &rcMsg, DT_WORDBREAK);
-
-		SelectObject(hdc, oldFont);
-		ReleaseDC(hDlg, hdc);
-		DeleteObject(hFontBold);
+		SetWindowPos(hDlg, HWND_TOPMOST, work.right - w - 10, work.bottom - h - 10, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
 		SetTimer(hDlg, 1, 10000, NULL);
-		break;
+		return TRUE;
+	}
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(hDlg, &ps);
+		NotifData* d = (NotifData*)GetWindowLong(hDlg, GWL_USERDATA);
+		if (d) {
+			RECT rc;
+			GetClientRect(hDlg, &rc);
+			FillRect(hdc, &rc, hBrushes[2]);
+			SetBkMode(hdc, TRANSPARENT);
+			SetTextColor(hdc, colors[3]);
+			LOGFONT lf;
+			GetObject(hFonts[2], sizeof(lf), &lf);
+			lf.lfWeight = FW_BOLD;
+			HFONT hBold = CreateFontIndirect(&lf);
+			draw_notif_str(hdc, d->title, &d->rcName, DT_WORDBREAK, hBold, true);
+			draw_notif_str(hdc, d->text, &d->rcMsg, DT_WORDBREAK, hFonts[2], false);
+			DeleteObject(hBold);
+		}
+		EndPaint(hDlg, &ps);
+		return TRUE;
 	}
 	case WM_TIMER:
 		if (wParam == 1) remove_notification();
@@ -1900,23 +2553,48 @@ INT_PTR CALLBACK DlgProcNotification(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
 	case WM_CTLCOLORDLG:
 	case WM_CTLCOLORSTATIC:
 		return (LRESULT)hBrushes[2];
+	case WM_LBUTTONDOWN: {
+		NotifData* d = (NotifData*)GetWindowLong(hDlg, GWL_USERDATA);
+		if (d) navigate_to_notification(&d->ctx);
+		remove_notification();
 		break;
-	case WM_LBUTTONDOWN:
-		click_on_notification();
+	}
+	case WM_DESTROY: {
+		NotifData* d = (NotifData*)GetWindowLong(hDlg, GWL_USERDATA);
+		if (d) free(d);
+		SetWindowLong(hDlg, GWL_USERDATA, 0);
+		current_notification = NULL;
 		break;
+	}
 	}
 	return FALSE;
 }
 
-void new_msg_notification(Peer* peer, BYTE* msg_bytes, bool groupmed) {
-	if (memcmp(peer->id, myself.id, 8) == 0) return;
-	if (!peer->mute_until && !muted_types[peer->type]) {
-		if (!groupmed && dcInfoMain.ready) {
-			if (peer->type == 2 && peer->channel_msg_id[7]) return;
+void new_msg_notification(Peer* peer, BYTE* msg_bytes, bool groupmed, int topic_id, int message_id, bool mentioned, bool silent) {
+	if (!peer || memcmp(peer->id, myself.id, 8) == 0) return;
+	if (!is_peer_muted(peer) || mentioned) {
+		if (!silent && !groupmed && dcInfoMain.ready) {
 			memcpy(notification_peer_id, peer->id, 8);
+			memcpy(active_balloon_ctx.peer_id, peer->id, 8);
+			active_balloon_ctx.topic_id = topic_id;
+			active_balloon_ctx.message_id = message_id;
+
 			if (peer->name) {
 				NOTIFYICONDATAV2 nid = {0};
-				wcscpy(nid.szInfoTitle, peer->name);
+				wchar_t clean_peer[64];
+				clean_title_for_combobox(peer->name, clean_peer, 63);
+				if (peer->is_forum && topic_id > 0) {
+					ForumTopic* ft = find_topic(peer, topic_id);
+					const wchar_t* topic_name = ft ? get_topic_title(ft) : (topic_id == 1 ? L"General" : L"Topic");
+					wchar_t clean_topic[64];
+					clean_title_for_combobox(topic_name, clean_topic, 63);
+					_snwprintf(nid.szInfoTitle, 63, L"%s (#%s)", clean_peer, clean_topic);
+					nid.szInfoTitle[63] = 0;
+				} else {
+					wcsncpy(nid.szInfoTitle, clean_peer, 63);
+					nid.szInfoTitle[63] = 0;
+				}
+
 				if (msg_bytes) {
 					int msg_len = tlstr_to_str_len(msg_bytes);
 					if (msg_len == 0) {
@@ -1943,11 +2621,18 @@ void new_msg_notification(Peer* peer, BYTE* msg_bytes, bool groupmed) {
 					nid.uVersion = 3;
 					Shell_NotifyIcon(NIM_MODIFY, (NOTIFYICONDATA*)&nid);
 				} else {
-					BYTE buffer[24] = {0};
-					DLGTEMPLATE *dlg = (DLGTEMPLATE*)buffer;
-					dlg->style = WS_POPUP | DS_MODALFRAME;
-					if (current_notification) remove_notification();
-					current_notification = CreateDialogIndirectParam(GetModuleHandle(NULL), dlg, hMain, DlgProcNotification, (LONG)&nid);
+					NotifData* pdata = (NotifData*)calloc(1, sizeof(NotifData));
+					if (pdata) {
+						pdata->ctx = active_balloon_ctx;
+						wcsncpy(pdata->title, nid.szInfoTitle, 63);
+						wcsncpy(pdata->text, nid.szInfo, 255);
+						BYTE buffer[24] = {0};
+						DLGTEMPLATE* dlg = (DLGTEMPLATE*)buffer;
+						dlg->style = WS_POPUP | DS_MODALFRAME;
+						if (current_notification) remove_notification();
+						current_notification = CreateDialogIndirectParam(GetModuleHandle(NULL), dlg, hMain, DlgProcNotification, (LONG)pdata);
+						if (!current_notification) free(pdata);
+					}
 				}
 				if (sound_paths[0][0]) PlaySound(sound_paths[0], NULL, SND_FILENAME | SND_ASYNC);
 			} else {
@@ -1968,6 +2653,7 @@ void new_msg_notification(Peer* peer, BYTE* msg_bytes, bool groupmed) {
 void update_total_unread_msgs_count(int new_total_unread_msgs_count) {
 	int old_total_unread_msgs_count = total_unread_msgs_count;
 	total_unread_msgs_count += new_total_unread_msgs_count;
+	if (total_unread_msgs_count < 0) total_unread_msgs_count = 0;
 	NOTIFYICONDATA nid = {0};
 	nid.cbSize = sizeof(nid);
 	nid.hWnd = hMain;
@@ -2024,7 +2710,14 @@ void set_tray_icon() {
 	Shell_NotifyIcon(NIM_ADD, &nid);
 	DWORD minor, major;
 	get_dll_version(L"shell32.dll", &minor, &major);
-	if (major >= 5) {
+	OSVERSIONINFO osvi;
+	osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFO);
+	GetVersionEx(&osvi);
+	bool supports_balloon = (major >= 5);
+	if (osvi.dwPlatformId == VER_PLATFORM_WIN32_WINDOWS && (osvi.dwMajorVersion < 4 || (osvi.dwMajorVersion == 4 && osvi.dwMinorVersion < 90))) {
+		supports_balloon = false;
+	}
+	if (supports_balloon) {
 		balloon_notifications_available = true;
 		NOTIFYICONDATAV2 nid = {0};
 		nid.cbSize = sizeof(NOTIFYICONDATAV2);
@@ -2032,7 +2725,10 @@ void set_tray_icon() {
 		nid.uID = 1;
 		nid.uVersion = 3;
 		Shell_NotifyIcon(0x00000004, (NOTIFYICONDATA*)&nid);
-	} else balloon_notifications = false;
+	} else {
+		balloon_notifications_available = false;
+		balloon_notifications = false;
+	}
 	dcInfoMain.ready = true;
 }
 
@@ -2050,27 +2746,88 @@ void change_mute_all(int type, bool unmuted) {
 	SetMenuItemInfo(hMenuMute, type, TRUE, &mii);
 }
 
+void update_category_unread_count(int type, bool now_muted) {
+	for (int i = 0; i < peers_count; i++) {
+		if (get_peer_notify_type(&peers[i]) == type && peers[i].unread_msgs_count && !is_peer_individually_muted(&peers[i])) {
+			update_total_unread_msgs_count(now_muted ? (0 - peers[i].unread_msgs_count) : peers[i].unread_msgs_count);
+		}
+	}
+}
+
+void sync_notifications() {
+	if (!dcInfoMain.sock || dcInfoMain.sock == INVALID_SOCKET) return;
+	BYTE unenc_query[64];
+	BYTE enc_query[88];
+	const int notify_constructors[3] = { 0x193b4417, 0x4a95e84e, 0xb1db7c7e };
+	for (int k = 0; k < 3; k++) {
+		internal_header(unenc_query, true);
+		memcpy(notify_req_msg_id[k], unenc_query + 16, 8);
+		write_le(unenc_query + 28, 8, 4);
+		write_le(unenc_query + 32, 0x12b3ad31, 4);
+		write_le(unenc_query + 36, notify_constructors[k], 4);
+		fortuna_read(unenc_query + 40, 24, &prng);
+		convert_message(unenc_query, enc_query, 64, 0);
+		send_query(enc_query, 88);
+	}
+
+	// account.getNotifyExceptions
+	internal_header(unenc_query, true);
+	write_le(unenc_query + 28, 8, 4);
+	write_le(unenc_query + 32, 0x53577479, 4);
+	write_le(unenc_query + 36, 0, 4);
+	fortuna_read(unenc_query + 40, 24, &prng);
+	convert_message(unenc_query, enc_query, 64, 0);
+	send_query(enc_query, 88);
+}
+
 BYTE* find_peer(BYTE* peer_bytes, BYTE* type_bytes, bool has_peer_type, char* type) {
-	int peer_cons_arr[] = {0x4b46c37e, 0x41cbf256, 0xe00998b7};
+	static const int peer_cons_arr[] = {TL_USER, TL_USER_EMPTY, TL_CHAT, TL_CHAT_FORBIDDEN, TL_CHAT_EMPTY, TL_CHANNEL, TL_CHANNEL_FORBIDDEN};
+	static const int ucons[] = {TL_USER, TL_USER_EMPTY};
+	static const int gcons[] = {TL_CHAT, TL_CHAT_FORBIDDEN, TL_CHAT_EMPTY};
+	static const int ccons[] = {TL_CHANNEL, TL_CHANNEL_FORBIDDEN};
+	int idx = -1;
 	if (has_peer_type) {
 		if (*type == -1) {
 			int peer_cons = read_le(type_bytes, 4);
-			if (peer_cons == 0x59511722) *type = 0;
-			else if (peer_cons == 0x36c6019a) *type = 1;
+			if (peer_cons == TL_PEER_USER) *type = 0;
+			else if (peer_cons == TL_PEER_CHAT) *type = 1;
 			else *type = 2;
 		}
-		peer_bytes += array_find(peer_bytes, (BYTE*)&peer_cons_arr[*type], 4, 1);
-	} else peer_bytes += array_find(peer_bytes, (BYTE*)&peer_cons_arr[0], 4, 3);
-	peer_bytes += array_find(peer_bytes, type_bytes + 4, 8, 1);
-	if (!has_peer_type) {
-		int cons = read_le(peer_bytes - 12, 4);
-		*type = 1;
-		if (cons == 0x4b46c37e) *type = 0;
-		else if (cons == 0xe00998b7) *type = 2;
-		else peer_bytes += 4;
-		peer_bytes -= 12;
+		if (*type == 0) {
+			idx = array_find(peer_bytes, (BYTE*)ucons, 4, 2);
+		} else if (*type == 1) {
+			idx = array_find(peer_bytes, (BYTE*)gcons, 4, 3);
+		} else {
+			idx = array_find(peer_bytes, (BYTE*)ccons, 4, 2);
+		}
 	} else {
-		if (*type == 1) peer_bytes -= 8;
+		idx = array_find(peer_bytes, (BYTE*)&peer_cons_arr[0], 4, 7);
+	}
+	if (idx < 0) return NULL;
+	peer_bytes += idx;
+	int idx2 = array_find(peer_bytes, type_bytes + 4, 8, 1);
+	if (idx2 < 0) return NULL;
+	peer_bytes += idx2;
+	if (!has_peer_type) {
+		int cons12 = read_le(peer_bytes - 12, 4);
+		int cons8 = read_le(peer_bytes - 8, 4);
+		if (cons12 == TL_USER || cons12 == TL_USER_EMPTY) {
+			*type = 0;
+			peer_bytes -= 12;
+		} else if (cons12 == TL_CHANNEL) {
+			*type = 2;
+			peer_bytes -= 12;
+		} else if (cons8 == TL_CHAT || cons8 == TL_CHAT_FORBIDDEN || cons8 == TL_CHAT_EMPTY) {
+			*type = 1;
+			peer_bytes -= 8;
+		} else if (cons8 == TL_CHANNEL_FORBIDDEN) {
+			*type = 2;
+			peer_bytes -= 8;
+		} else {
+			peer_bytes -= 12;
+		}
+	} else {
+		if (*type == 1 || read_le(peer_bytes - 8, 4) == TL_CHANNEL_FORBIDDEN) peer_bytes -= 8;
 		else peer_bytes -= 12;
 	}
 	return peer_bytes;
@@ -2135,7 +2892,8 @@ void get_dialogs() {
 	memset(unenc_query + 36, 0, 12);
 	write_le(unenc_query + 40, get_dialogs_lowest_date, 4);
 	write_le(unenc_query + 48, 0x7f3b18ea, 4);
-	memset(unenc_query + 52, 0, 12);
+	write_le(unenc_query + 52, 100, 4);
+	memset(unenc_query + 56, 0, 8);
 	fortuna_read(unenc_query + 64, 16, &prng);
 	convert_message(unenc_query, enc_query, 80, 0);
 	send_query(enc_query, 104);
@@ -2211,6 +2969,14 @@ void remove_peer(Peer* peer) {
 		if (peer->reaction_list != &reaction_list && peer->reaction_list != NULL) {
 			for (int k = 0; k < peer->reaction_list->size(); k++) free(peer->reaction_list->at(k));
 			delete peer->reaction_list;
+			peer->reaction_list = &reaction_list;
+		}
+		if (peer->topics != NULL) {
+			for (size_t t = 0; t < peer->topics->size(); t++) {
+				if (peer->topics->at(t).title) free(peer->topics->at(t).title);
+			}
+			delete peer->topics;
+			peer->topics = NULL;
 		}
 	}
 	int current_peer_pos = current_peer - peers;
@@ -2340,6 +3106,7 @@ bool paint_emoji_bitmap(HDC hdc, wchar_t* path, RECT* rect) {
 		int size_buf = ftell(f);
 		rewind(f);
 		BYTE buf[1386];
+		if (size_buf <= 0 || size_buf > (int)sizeof(buf)) { fclose(f); return false; }
 		fread(buf, 1, size_buf, f);
 		fclose(f);
 		ICONDIRENTRY* entry = (ICONDIRENTRY*)(buf + sizeof(ICONDIR));
@@ -2441,8 +3208,118 @@ void bring_me_to_life() {
 		ShowWindow(hMain, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
 		update_own_status(true);
 		if (current_peer) SendMessage(chat, WM_VSCROLL, MAKELONG(SB_ENDSCROLL, 0), 0);
-	} else if (IsIconic(hMain)) ShowWindow(hMain, SW_RESTORE);
-	else SetForegroundWindow(hMain);
+	} else if (IsIconic(hMain)) {
+		ShowWindow(hMain, SW_RESTORE);
+	}
+	SetForegroundWindow(hMain);
+}
+
+bool string_has_cyrillic(const wchar_t* str) {
+	if (!str) return false;
+	for (int i = 0; str[i]; i++) {
+		wchar_t c = str[i];
+		if ((c >= 0x0400 && c <= 0x052F) || (c >= 0x2DE0 && c <= 0x2DFF) || (c >= 0xA640 && c <= 0xA69F)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool is_bmp_emoji_or_symbol(wchar_t c) {
+	if (c >= 0x200B && c <= 0x200D) return true;
+	if (c >= 0x2300 && c <= 0x23FF) return true;
+	if (c >= 0x2600 && c <= 0x27BF) return true;
+	if (c >= 0x2B00 && c <= 0x2BFF) return true;
+	if (c >= 0xFE00 && c <= 0xFE0F) return true;
+	return false;
+}
+
+void clean_title_for_combobox(const wchar_t* src, wchar_t* dst, int max_chars) {
+	if (!src || !dst || max_chars <= 0) return;
+	int d = 0;
+	bool last_space = true;
+	for (int s = 0; src[s] && d < max_chars - 1; s++) {
+		wchar_t c = src[s];
+		if (c >= 0xD800 && c <= 0xDBFF && src[s+1] >= 0xDC00 && src[s+1] <= 0xDFFF) {
+			s++;
+			if (!last_space && d < max_chars - 1) {
+				dst[d++] = L' ';
+				last_space = true;
+			}
+		} else if (c >= 0xD800 && c <= 0xDFFF) {
+			// stray surrogate, skip
+		} else if (is_bmp_emoji_or_symbol(c)) {
+			if (!last_space && d < max_chars - 1) {
+				dst[d++] = L' ';
+				last_space = true;
+			}
+		} else {
+			if (c == L' ' && last_space) continue;
+			dst[d++] = c;
+			last_space = (c == L' ');
+		}
+	}
+	dst[d] = 0;
+	while (d > 0 && dst[d - 1] == L' ') dst[--d] = 0;
+}
+
+void update_cyrillic_font() {
+	if (hFontCyrillic) {
+		DeleteObject(hFontCyrillic);
+		hFontCyrillic = NULL;
+	}
+	LOGFONT lf = {0};
+	if (hFonts[1]) {
+		GetObject(hFonts[1], sizeof(LOGFONT), &lf);
+	} else {
+		lf.lfHeight = -MulDiv(9, dpi, 72);
+		lf.lfWeight = FW_NORMAL;
+	}
+	lf.lfCharSet = RUSSIAN_CHARSET;
+	lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
+	wcscpy(lf.lfFaceName, L"Arial");
+	hFontCyrillic = CreateFontIndirect(&lf);
+	if (!hFontCyrillic) {
+		wcscpy(lf.lfFaceName, L"Tahoma");
+		hFontCyrillic = CreateFontIndirect(&lf);
+	}
+	if (!hFontCyrillic) {
+		lf.lfCharSet = DEFAULT_CHARSET;
+		wcscpy(lf.lfFaceName, L"Arial");
+		hFontCyrillic = CreateFontIndirect(&lf);
+	}
+}
+
+void draw_combobox_text(HDC hDC, const wchar_t* str, RECT* rc, UINT format) {
+	if (!str || !rc) return;
+	int len = wcslen(str);
+	if (len == 0) return;
+
+	if (string_has_cyrillic(str)) {
+		if (!hFontCyrillic) update_cyrillic_font();
+		HGDIOBJ oldFont = NULL;
+		if (hFontCyrillic) oldFont = SelectObject(hDC, hFontCyrillic);
+		char ansi_buf[1024];
+		char* pbuf = ansi_buf;
+		int buf_size = sizeof(ansi_buf);
+		if (len * 2 + 1 > buf_size) {
+			buf_size = len * 2 + 10;
+			pbuf = (char*)malloc(buf_size);
+		}
+		if (pbuf) {
+			int ansi_len = WideCharToMultiByte(1251, 0, str, len, pbuf, buf_size - 1, NULL, NULL);
+			if (ansi_len > 0) {
+				pbuf[ansi_len] = 0;
+				DrawTextA(hDC, pbuf, ansi_len, rc, format);
+				if (pbuf != ansi_buf) free(pbuf);
+				if (oldFont) SelectObject(hDC, oldFont);
+				return;
+			}
+			if (pbuf != ansi_buf) free(pbuf);
+		}
+		if (oldFont) SelectObject(hDC, oldFont);
+	}
+	DrawTextW(hDC, str, len, rc, format);
 }
 
 void init_default_font(int index) {
@@ -2450,14 +3327,28 @@ void init_default_font(int index) {
 		LOGFONT lf = {0};
 		lf.lfHeight = -MulDiv(10, dpi, 72);
 		lf.lfWeight = 400;
+		lf.lfCharSet = DEFAULT_CHARSET;
 		wcscpy(lf.lfFaceName, L"Arial");
 		hFonts[0] = CreateFontIndirect(&lf);
-	} else if (index == 1) hFonts[1] = (HFONT)GetStockObject(SYSTEM_FONT);
-	else if (index == 2) {
+	} else if (index == 1) {
+		LOGFONT lf = {0};
+		lf.lfHeight = -MulDiv(9, dpi, 72);
+		lf.lfWeight = FW_NORMAL;
+		lf.lfCharSet = DEFAULT_CHARSET;
+		wcscpy(lf.lfFaceName, L"Tahoma");
+		hFonts[1] = CreateFontIndirect(&lf);
+		if (!hFonts[1]) {
+			wcscpy(lf.lfFaceName, L"MS Sans Serif");
+			hFonts[1] = CreateFontIndirect(&lf);
+		}
+		if (!hFonts[1]) hFonts[1] = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+		update_cyrillic_font();
+	} else if (index == 2) {
 		if (nt3) {
 			LOGFONT lf = {0};
 			lf.lfHeight = -MulDiv(8, dpi, 72);
 			lf.lfWeight = 700;
+			lf.lfCharSet = DEFAULT_CHARSET;
 			wcscpy(lf.lfFaceName, L"MS Sans Serif");
 			hFonts[2] = CreateFontIndirect(&lf);
 		} else hFonts[2] = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
@@ -2514,7 +3405,7 @@ void set_menu(HWND hWnd) {
 	AppendMenu(hMenuProfile, MF_STRING, 37, lang_str);
 	get_lang_string("m_lgo", lang_str, NULL);
 	AppendMenu(hMenuProfile, MF_STRING, 36, lang_str);
-	get_lang_string(current_peer && current_peer->mute_until ? "m_uc" : "m_mc", lang_str, NULL);
+	get_lang_string(current_peer && is_peer_muted(current_peer) ? "m_uc" : "m_mc", lang_str, NULL);
 	AppendMenu(hMenuChat, MF_STRING, 41, lang_str);
 	get_lang_string("m_thn", lang_str, NULL);
 	AppendMenu(hMenuTheme, MF_STRING | MF_CHECKED, 600, lang_str);
@@ -2526,6 +3417,10 @@ void set_menu(HWND hWnd) {
 	AppendMenu(hMenuTools, MF_STRING, 32, lang_str);
 	get_lang_string("m_sup", lang_str, NULL);
 	if (!ie4) AppendMenu(hMenuTools, MF_STRING, 42,  lang_str);
+	AppendMenu(hMenuTools, MF_SEPARATOR, 0, NULL);
+	get_lang_string("m_syn", lang_str, NULL);
+	AppendMenu(hMenuTools, MF_STRING, 44, lang_str);
+	AppendMenu(hMenuTools, MF_SEPARATOR, 0, NULL);
 	get_lang_string("m_opt", lang_str, NULL);
 	AppendMenu(hMenuTools, MF_STRING, 33, lang_str);
 	get_lang_string("m_ug", lang_str, NULL);
@@ -2548,41 +3443,41 @@ void create_service_msg(BYTE* message, wchar_t* sender, wchar_t* service_msg, bo
 	int msgact_cons = read_le(message, 4);
 	int offset_msg = 4;
 	switch (msgact_cons) {
-	case 0xbd47cbad:
-	case 0xb5a1ce5a: {
+	case TL_ACTION_CHAT_CREATE:
+	case TL_ACTION_CHAT_EDIT_TITLE: {
 		wchar_t* chat_name = read_string(message + offset_msg, NULL);
 		if (channel) {
-			get_lang_string(msgact_cons == 0xbd47cbad ? "i_ccr" : "i_cch", lang_str, NULL);
+			get_lang_string(msgact_cons == TL_ACTION_CHAT_CREATE ? "i_ccr" : "i_cch", lang_str, NULL);
 			swprintf(service_msg, lang_str, chat_name);
 		} else {
-			get_lang_string(msgact_cons == 0xbd47cbad ? "i_gcr" : "i_gch", lang_str, NULL);
+			get_lang_string(msgact_cons == TL_ACTION_CHAT_CREATE ? "i_gcr" : "i_gch", lang_str, NULL);
 			swprintf(service_msg, lang_str, sender, chat_name);
 		}
 		free(chat_name);
 		break;
 	}
-	case 0x95d2ac92: {
+	case TL_ACTION_CHANNEL_CREATE: {
 		wchar_t* chat_name = read_string(message + offset_msg, NULL);
 		get_lang_string("i_ccr", lang_str, NULL);
 		swprintf(service_msg, lang_str, chat_name);
 		free(chat_name);
 		break;
 	}
-	case 0x7fcb13a8:
+	case TL_ACTION_CHAT_EDIT_PHOTO:
 		get_lang_string(channel ? "i_cphc" : "i_phc", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0x95e3fbef:
+	case TL_ACTION_CHAT_DELETE_PHOTO:
 		get_lang_string(channel ? "i_cphd" : "i_phd", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0x15cefd00: {
+	case TL_ACTION_CHAT_ADD_USER: {
 		if (memcmp(message + 16, message + offset_msg + 8, 8) == 0) {
 			get_lang_string("i_j", lang_str, NULL);
 			swprintf(service_msg, lang_str, sender);
 		} else {
 			wchar_t* name = NULL;
-			if (current_peer->type == 1) for (int i = 0; i < current_peer->chat_users->size(); i++) {
+			if (current_peer->type == 1 && current_peer->chat_users) for (int i = 0; i < current_peer->chat_users->size(); i++) {
 				if (memcmp(message + offset_msg + 8, current_peer->chat_users->at(i).id, 8) == 0) {
 					name = current_peer->chat_users->at(i).name;
 					break;
@@ -2590,45 +3485,50 @@ void create_service_msg(BYTE* message, wchar_t* sender, wchar_t* service_msg, bo
 			}
 			bool name_allocated = false;
 			if (!name) {
+				Peer* p = get_peer_by_id(message + offset_msg + 8);
+				if (p && p->name && p->name[0]) name = p->name;
+			}
+			if (!name) {
 				char type = -1;
 				BYTE* peer_bytes = find_peer(message + offset_msg + 16, message + offset_msg + 4, false, &type);
 				peer_set_name(peer_bytes, &name, type);
 				name_allocated = true;
 			}
+			if (!name) name = L"Unknown";
 			get_lang_string("i_add", lang_str, NULL);
 			swprintf(service_msg, lang_str, name, sender);
-			if (name_allocated) free(name);
+			if (name_allocated && name != L"Unknown") free(name);
 		}
 		break;
 	}
-	case 0xa43f30cc:
+	case TL_ACTION_CHAT_DELETE_USER:
 		get_lang_string("i_l", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0x31224c3:
+	case TL_ACTION_CHAT_JOINED_BY_LINK:
 		get_lang_string("i_jl", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0xfae69f56:
+	case TL_ACTION_CUSTOM_ACTION:
 		read_string(message + offset_msg, service_msg);
 		break;
-	case 0xe1037f92:
+	case TL_ACTION_CHAT_MIGRATE_TO:
 		get_lang_string("i_m", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0xea3948e9:
+	case TL_ACTION_CHANNEL_MIGRATE_FROM:
 		get_lang_string("i_m2", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0x94bd38ed:
+	case TL_ACTION_PIN_MESSAGE:
 		get_lang_string(channel ? "i_cp" : "i_p", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0x9fbab604:
+	case TL_ACTION_HISTORY_CLEAR:
 		get_lang_string(channel ? "i_cd" : "i_d", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0x80e11a7f: {
+	case TL_ACTION_PHONE_CALL: {
 		int flags = read_le(message + offset_msg, 4);
 		offset_msg += 12;
 		if (flags & (1 << 0)) {
@@ -2652,11 +3552,17 @@ void create_service_msg(BYTE* message, wchar_t* sender, wchar_t* service_msg, bo
 		} else wcscpy(service_msg, lang_str);
 		break;
 	}
-	case 0x4792929b:
+	case TL_ACTION_SCREENSHOT_TAKEN:
 		get_lang_string("i_s", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
-	case 0xaa786345:
+	case TL_ACTION_SET_CHAT_THEME:
+		if (read_le(message + offset_msg, 4) != TL_CHAT_THEME) {
+			get_lang_string("i_no", lang_str, NULL);
+			wcscpy(service_msg, lang_str);
+			break;
+		}
+		offset_msg += 4;
 		if (tlstr_len(message + offset_msg, false) == 0) {
 			get_lang_string(channel ? "i_ctho" : "i_tho", lang_str, NULL);
 			swprintf(service_msg, lang_str, sender);
@@ -2690,31 +3596,74 @@ void create_service_msg(BYTE* message, wchar_t* sender, wchar_t* service_msg, bo
 			swprintf(service_msg, lang_str, sender);
 		}
 		break;
-	case 0xd999256:
-		read_string(message + 8, service_msg);
-		break;
-	case 0xc0944820: {
-		get_lang_string("i_t", lang_str, NULL);
+	case TL_ACTION_TOPIC_CREATE: {
+		int flags = read_le(message + 4, 4);
 		wchar_t* topic_name = read_string(message + 8, NULL);
-		swprintf(service_msg, lang_str, sender, topic_name);
-		free(topic_name);
+		if ((flags & 2) || !topic_name || wcslen(topic_name) == 0) {
+			swprintf(service_msg, L"%s created the topic General", sender);
+		} else {
+			swprintf(service_msg, L"%s created the topic \"%s\"", sender, topic_name);
+		}
+		if (topic_name) free(topic_name);
 		break;
 	}
-	case 0x5060a3f4: {
+	case TL_ACTION_TOPIC_EDIT: {
+		int flags = read_le(message + 4, 4);
+		int roff = 8;
+		wchar_t* topic_name = NULL;
+		if (flags & (1 << 0)) {
+			topic_name = read_string(message + roff, NULL);
+			roff += tlstr_len(message + roff, true);
+		}
+		if (flags & (1 << 1)) roff += 8;
+		bool closed_present = (flags & (1 << 2)) != 0;
+		bool is_closed = closed_present && read_le(message + roff, 4) == TL_BOOL_TRUE;
+		if (closed_present) roff += 4;
+		bool hidden_present = (flags & (1 << 3)) != 0;
+		bool is_hidden = hidden_present && read_le(message + roff, 4) == TL_BOOL_TRUE;
+		if (topic_name) {
+			get_lang_string("i_t", lang_str, NULL);
+			swprintf(service_msg, lang_str, sender, topic_name);
+			free(topic_name);
+		} else if (closed_present) {
+			swprintf(service_msg, is_closed ? L"%s closed the topic" : L"%s reopened the topic", sender);
+		} else if (hidden_present) {
+			swprintf(service_msg, is_hidden ? L"%s hid the topic" : L"%s unhid the topic", sender);
+		} else {
+			swprintf(service_msg, L"%s edited the topic", sender);
+		}
+		break;
+	}
+	case TL_ACTION_SET_CHAT_WALLPAPER: {
 		get_lang_string(channel ? "i_cw" : "i_w", lang_str, NULL);
 		swprintf(service_msg, lang_str, sender);
 		break;
 	}
 	default:
 		get_lang_string("i_no", lang_str, NULL);
+		wcscpy(service_msg, lang_str);
 	} 
 }
 
+void get_myself() {
+	if (read_le(myself.id, 8) != 0 && myself.name && wcslen(myself.name) > 0) return;
+	BYTE unenc_query[64];
+	BYTE enc_query[88];
+	internal_header(unenc_query, true);
+	write_le(unenc_query + 28, 16, 4);
+	write_le(unenc_query + 32, 0xd91a548, 4);
+	write_le(unenc_query + 36, 0x1cb5c415, 4);
+	write_le(unenc_query + 40, 1, 4);
+	write_le(unenc_query + 44, 0xf7c1b13f, 4);
+	fortuna_read(unenc_query + 48, 16, &prng);
+	convert_message(unenc_query, enc_query, 64, 0);
+	send_query(enc_query, 88);
+}
+
 void show_main() {
-	DestroyWindow(current_info);
-	ShowWindow(hMain, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
-	SetForegroundWindow(hMain);
+	PostMessage(hMain, WM_USER + 101, 0, 0);
 	set_tray_icon();
+	get_myself();
 	if (CHECKUPDATES) {
 		unsigned threadID;
 		_beginthreadex(NULL, 0, UpdateWorker, NULL, 0, &threadID);
@@ -2764,7 +3713,7 @@ void nt3_combobox_fit(HWND comboBox) {
 	GetWindowRect(comboBox, &rc);
 	int width = rc.right - rc.left;
 	int height = height_main + height_item * count + 4;
-	if (height > 300) height = 300;
+	if (height > 450) height = 450;
 	SetWindowPos(comboBox, NULL, NULL, NULL, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
