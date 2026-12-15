@@ -1,5 +1,5 @@
 /*
-Copyright Â© 2026 N3xtery
+Copyright © 2026 N3xtery
 
 This file is part of Telegacy.
 
@@ -16,7 +16,10 @@ wchar_t* version = L"1.0.4";
 
 prng_state prng;
 hash_state md;
-CRITICAL_SECTION csSock, csCM, csLog;
+CRITICAL_SECTION csSock, csCM;
+#ifdef _DEBUG
+CRITICAL_SECTION csLog;
+#endif
 
 DCInfo dcInfoMain = {0};
 int time_diff = 0;
@@ -277,7 +280,6 @@ STDMETHODIMP COleCallback::GetContextMenu(WORD, LPOLEOBJECT, CHARRANGE* cr, HMEN
 				if (cr->cpMin > messages[i].end_char) {
 					POINT pt;
 					GetCursorPos(&pt);
-					if (current_peer->reaction_list && !is_valid_reaction_list(current_peer->reaction_list)) current_peer->reaction_list = &reaction_list;
 					int r_cnt = current_peer->reaction_list ? current_peer->reaction_list->size() : 0;
 					int width = (r_cnt < 12) ? 15 + r_cnt * 20 : 255;
 					int height = 15 + 20 * ((r_cnt + 12) / 12);
@@ -989,11 +991,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				if (current_peer && current_peer->is_forum && current_peer->active_topic_id > 0) msgcontent_len += 4;
 			}
 			if (editing_msg_id) msgcontent_len -= 4;
-			bool has_reply = (replying_msg_id != 0) || (current_peer && current_peer->is_forum && current_peer->active_topic_id > 0);
-			if (has_reply) {
-				if (current_peer && current_peer->is_forum && current_peer->active_topic_id > 0) msgcontent_len += 16;
-				else msgcontent_len += 12;
-			}
+			int topic_id = current_peer && current_peer->is_forum ? current_peer->active_topic_id : 0;
+			bool has_reply = !editing_msg_id && (replying_msg_id != 0 || topic_id > 1);
+			bool has_top_msg = topic_id > 1 && replying_msg_id && replying_msg_id != topic_id;
+			int reply_len = has_reply ? (has_top_msg ? 16 : 12) : 0;
+			if (files_count == 1 || length > 0) msgcontent_len += reply_len;
 
 			int padding_len = get_padding(32 + msgcontent_len);
 			int unenc_query_len = 32 + msgcontent_len + padding_len;
@@ -1046,16 +1048,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				offset += place_peer(unenc_query + offset + 8, current_peer, true) + 8;
 				if (has_reply) {
 					write_le(unenc_query + offset, 0x3bd4b7c2, 4); // inputReplyToMessage (Layer 225)
-					if (current_peer && current_peer->is_forum && current_peer->active_topic_id > 0) {
-						write_le(unenc_query + offset + 4, 1, 4);
-						write_le(unenc_query + offset + 8, replying_msg_id ? replying_msg_id : current_peer->active_topic_id, 4);
-						write_le(unenc_query + offset + 12, current_peer->active_topic_id, 4);
-						offset += 16;
-					} else {
-						write_le(unenc_query + offset + 4, 0, 4);
-						write_le(unenc_query + offset + 8, replying_msg_id, 4);
-						offset += 12;
-					}
+					write_le(unenc_query + offset + 4, has_top_msg ? 1 : 0, 4);
+					write_le(unenc_query + offset + 8, replying_msg_id ? replying_msg_id : topic_id, 4);
+					if (has_top_msg) write_le(unenc_query + offset + 12, topic_id, 4);
+					offset += reply_len;
 				}
 				if (editing_msg_id) {
 					write_le(unenc_query + offset, editing_msg_id, 4);
@@ -1114,17 +1110,25 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					write_le(unenc_query + start - 4, offset - start, 4);
 				}
 
-				int smmcontent_len = 16 + peer_len + 72 * files_count;
+				int smmcontent_len = 16 + peer_len + reply_len + 72 * files_count;
 				if (only_video) smmcontent_len += tl_len + format_len - 4;
 				int padding_len = get_padding(32 + smmcontent_len);
 				sendMultiMedia = (BYTE*)malloc(32 + smmcontent_len + padding_len);
 				write_le(sendMultiMedia + 28, smmcontent_len, 4);
 				write_le(sendMultiMedia + 32, 0x1bf89d74, 4); // sendMultiMedia (Layer 225)
-				memset(sendMultiMedia + 36, 0, 4);
+				write_le(sendMultiMedia + 36, has_reply ? 1 : 0, 4);
 				place_peer(sendMultiMedia + 40, current_peer, true);
-				write_le(sendMultiMedia + 40 + peer_len, 0x1cb5c415, 4);
-				write_le(sendMultiMedia + 44 + peer_len, files_count, 4);
-				int offset = 48 + peer_len;
+				int offset = 40 + peer_len;
+				if (has_reply) {
+					write_le(sendMultiMedia + offset, 0x3bd4b7c2, 4); // inputReplyToMessage
+					write_le(sendMultiMedia + offset + 4, has_top_msg ? 1 : 0, 4);
+					write_le(sendMultiMedia + offset + 8, replying_msg_id ? replying_msg_id : topic_id, 4);
+					if (has_top_msg) write_le(sendMultiMedia + offset + 12, topic_id, 4);
+					offset += reply_len;
+				}
+				write_le(sendMultiMedia + offset, 0x1cb5c415, 4);
+				write_le(sendMultiMedia + offset + 4, files_count, 4);
+				offset += 8;
 				for (i = 0; i < files_count; i++) {
 					write_le(sendMultiMedia + offset, 0x1cc6e91f, 4);
 					if (i == 0 && format_len > 0 && only_video) write_le(sendMultiMedia + offset + 4, 1, 4);
@@ -1191,10 +1195,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					SendMessage(hComboBoxChats, CB_ADDSTRING, 0, (LPARAM)(pname ? pname : L""));
 					SendMessage(hComboBoxChats, CB_SETITEMDATA, i, (LPARAM)&peers[current_folder->peers[i]]);
 				}
-				if (current_folder->count > 0) {
-					SendMessage(hComboBoxChats, CB_SETCURSEL, 0, 0);
-					SendMessage(hWnd, WM_COMMAND, MAKEWPARAM(3, CBN_SELCHANGE), (LPARAM)hComboBoxChats);
-				}
 			}
 			SendMessage(hWnd, WM_SIZE, 0, MAKELPARAM(width, height));
 			break;
@@ -1215,9 +1215,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			} else status_bar_status(current_peer);
 
 			if (current_peer && current_peer->is_forum) {
-				if (current_peer->topics && !is_valid_topics_vector(current_peer->topics)) current_peer->topics = NULL;
 				get_forum_topics(current_peer);
-				if (current_peer->topics && is_valid_topics_vector(current_peer->topics) && current_peer->topics->size() > 0) {
+				if (current_peer->topics && !current_peer->topics->empty()) {
 					SendMessage(hComboBoxTopics, CB_RESETCONTENT, 0, 0);
 					for (int t = 0; t < (int)current_peer->topics->size(); t++) {
 						ForumTopic* ft_ptr = &current_peer->topics->at(t);
@@ -1290,38 +1289,35 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					InvalidateRect(reactionStatic, NULL, TRUE);
 					UpdateWindow(reactionStatic);
 					int emoji_x = -15, emoji_y = 5;
-					if (current_peer->reaction_list != NULL) {
-						if (!is_valid_reaction_list(current_peer->reaction_list)) current_peer->reaction_list = &reaction_list;
-						for (int i = 0; i < current_peer->reaction_list->size(); i++) {
-							bool custom_emoji = current_peer->reaction_list->at(i)[0] == 1;
-							wchar_t path[MAX_PATH];
+					if (current_peer->reaction_list != NULL) for (int i = 0; i < current_peer->reaction_list->size(); i++) {
+						bool custom_emoji = current_peer->reaction_list->at(i)[0] == 1;
+						wchar_t path[MAX_PATH];
+						if (custom_emoji) {
+							swprintf(path, L"%s\\%s.ico", get_path(appdata_path, L"custom_emojis"), current_peer->reaction_list->at(i) + 1);
+						} else swprintf(path, L"%s\\%s.ico", get_path(exe_path, L"emojis"), current_peer->reaction_list->at(i));
+						HICON hIcon = (HICON)LoadImage(NULL, path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE);
+						if (nt3) hIcon = (HICON)(GetFileAttributes(path) != -1);
+						if (!hIcon) {
 							if (custom_emoji) {
-								swprintf(path, L"%s\\%s.ico", get_path(appdata_path, L"custom_emojis"), current_peer->reaction_list->at(i) + 1);
-							} else swprintf(path, L"%s\\%s.ico", get_path(exe_path, L"emojis"), current_peer->reaction_list->at(i));
-							HICON hIcon = load_icon_file(path);
-							if (nt3) hIcon = (HICON)(GetFileAttributes(path) != -1);
-							if (!hIcon) {
-								if (custom_emoji) {
-									__int64 custom_emoji_id;
-									swscanf(current_peer->reaction_list->at(i) + 1, L"%I64X", &custom_emoji_id);
-									unknown_custom_emoji_solver(NULL, NULL, NULL, custom_emoji_id, true);
-								} else {
-									try_to_add_fe0f(path);
-									hIcon = load_icon_file(path);
-									if (nt3) hIcon = (HICON)(GetFileAttributes(path) != -1);
-								}
+								__int64 custom_emoji_id;
+								swscanf(current_peer->reaction_list->at(i) + 1, L"%I64X", &custom_emoji_id);
+								unknown_custom_emoji_solver(NULL, NULL, NULL, custom_emoji_id, true);
+							} else {
+								try_to_add_fe0f(path);
+								hIcon = (HICON)LoadImage(NULL, path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE);
+								if (nt3) hIcon = (HICON)(GetFileAttributes(path) != -1);
 							}
-							if (hIcon || custom_emoji) {
-								if (emoji_x == 225) {
-									emoji_x = 5;
-									emoji_y += 20;
-								} else emoji_x += 20;
-								HWND hBtn = CreateWindow(L"BUTTON", NULL, WS_CHILD | WS_VISIBLE | (nt3 ? BS_OWNERDRAW : BS_ICON), emoji_x, emoji_y, 20, 20, reactionStatic, (HMENU)1, GetModuleHandle(NULL), NULL);
-								if (!nt3 && hIcon) SendMessage(hBtn, BM_SETIMAGE, IMAGE_ICON, (LPARAM)hIcon);
-								SetWindowLongPtr(hBtn, GWLP_USERDATA, (LONG_PTR)current_peer->reaction_list->at(i));
-								WNDPROC oldProc = (WNDPROC)SetWindowLongPtr(hBtn, GWLP_WNDPROC, (LONG_PTR)WndProcReactionButton);
-								SetProp(hBtn, L"oldproc", (HANDLE)oldProc);
-							}
+						}
+						if (hIcon || custom_emoji) {
+							if (emoji_x == 225) {
+								emoji_x = 5;
+								emoji_y += 20;
+							} else emoji_x += 20;
+							HWND hBtn = CreateWindow(L"BUTTON", NULL, WS_CHILD | WS_VISIBLE | (nt3 ? BS_OWNERDRAW : BS_ICON), emoji_x, emoji_y, 20, 20, reactionStatic, (HMENU)1, GetModuleHandle(NULL), NULL);
+							if (!nt3 && hIcon) SendMessage(hBtn, BM_SETIMAGE, IMAGE_ICON, (LPARAM)hIcon);
+							SetWindowLongPtr(hBtn, GWLP_USERDATA, (LONG_PTR)current_peer->reaction_list->at(i));
+							WNDPROC oldProc = (WNDPROC)SetWindowLongPtr(hBtn, GWLP_WNDPROC, (LONG_PTR)WndProcReactionButton);
+							SetProp(hBtn, L"oldproc", (HANDLE)oldProc);
 						}
 					}
 					get_unknown_custom_emojis();
@@ -1847,8 +1843,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	case WM_DRAWITEM: {
 		LPDRAWITEMSTRUCT lpdis = (LPDRAWITEMSTRUCT)lParam;
 		if (lpdis->CtlID == 2 || lpdis->CtlID == 3) {
-			bool is_edit = (lpdis->itemState & ODS_COMBOBOXEDIT) || (lpdis->rcItem.top == 3);
-			bool is_selected = (lpdis->itemState & ODS_SELECTED) && !is_edit;
+			bool is_selected = (lpdis->itemState & ODS_SELECTED) && !(lpdis->itemState & ODS_COMBOBOXEDIT) && lpdis->rcItem.top != 3;
 			FillRect(lpdis->hDC, &lpdis->rcItem, is_selected ? GetSysColorBrush(COLOR_HIGHLIGHT) : hBrushes[1]);
 			wchar_t* name;
 			Peer* peer = NULL;
@@ -1863,92 +1858,79 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			}
 			if (!name) break;
 
-			wchar_t display_name[512];
-			clean_title_for_combobox(name, display_name, 450);
-			if (peer && (peer != current_peer || peer->is_forum) && peer->unread_msgs_count) {
-				wchar_t unread_count[32];
-				swprintf(unread_count, L" (%d)", peer->unread_msgs_count);
-				wcsncat(display_name, unread_count, 30);
-			}
-
-			RECT rcText = lpdis->rcItem;
-			rcText.left += 3;
-			rcText.right -= 3;
-			int oldBkMode = SetBkMode(lpdis->hDC, TRANSPARENT);
-			bool has_cyrillic = string_has_cyrillic(display_name);
-			if (has_cyrillic && !hFontCyrillic) update_cyrillic_font();
-			HFONT fontToSelect = (has_cyrillic && hFontCyrillic) ? hFontCyrillic : hFonts[1];
-			HGDIOBJ oldFont = SelectObject(lpdis->hDC, fontToSelect);
-			COLORREF oldTextColor;
-			if (is_selected) {
-				oldTextColor = SetTextColor(lpdis->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
-			} else if (peer && is_peer_muted(peer)) {
-				oldTextColor = SetTextColor(lpdis->hDC, RGB(128, 128, 128));
+			if (string_has_cyrillic(name)) {
+				wchar_t display_name[512];
+				clean_title_for_combobox(name, display_name, 450);
+				if (peer && (peer != current_peer || peer->is_forum) && peer->unread_msgs_count) {
+					wchar_t unread_count[32];
+					swprintf(unread_count, L" (%d)", peer->unread_msgs_count);
+					wcsncat(display_name, unread_count, 30);
+				}
+				RECT rcText = lpdis->rcItem;
+				rcText.left += 3;
+				rcText.right -= 3;
+				int oldBkMode = SetBkMode(lpdis->hDC, TRANSPARENT);
+				COLORREF oldTextColor = SetTextColor(lpdis->hDC, is_selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ((peer && is_peer_muted(peer)) ? RGB(128, 128, 128) : colors[3]));
+				draw_combobox_text(lpdis->hDC, display_name, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+				SetTextColor(lpdis->hDC, oldTextColor);
+				SetBkMode(lpdis->hDC, oldBkMode);
 			} else {
-				oldTextColor = SetTextColor(lpdis->hDC, colors[3]);
+				LRESULT res;
+				riched_write(NULL, name);
+				LOGFONT lf = {0};
+				GetObject(hFonts[1], sizeof(lf), &lf);
+				CHARFORMAT2 cf;
+				cf.cbSize = sizeof(cf);
+				cf.dwMask = CFM_COLOR | CFM_FACE | CFM_WEIGHT | CFM_SIZE | CFM_ITALIC;
+				wcscpy(cf.szFaceName, lf.lfFaceName);
+				cf.wWeight = lf.lfWeight;
+				convert_negative_lfheight(&lf, 1);
+				cf.yHeight = MulDiv(-lf.lfHeight, 144, dpi) * 10;
+				cf.dwEffects = lf.lfItalic ? CFE_ITALIC : 0;
+				cf.crTextColor = is_selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : colors[3];
+				textHost->textServices->TxSendMessage(EM_SETCHARFORMAT, SCF_ALL, (LPARAM)&cf, &res);
+
+				if (peer && (peer != current_peer || peer->is_forum) && peer->unread_msgs_count) {
+					if (is_peer_muted(peer)) {
+						cf.crTextColor = is_selected ? RGB(196, 196, 196) : RGB(128, 128, 128);
+						textHost->textServices->TxSendMessage(EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf, &res);
+					}
+					wchar_t unread_count[15];
+					swprintf(unread_count, L" (%d)", peer->unread_msgs_count);
+					textHost->textServices->TxSendMessage(EM_REPLACESEL, 0, (LPARAM)unread_count, &res);
+				}
+
+				int deleted_wchars = 0;
+				for (int i = 0; i < (int)wcslen(name); i++) i = emoji_adder(i, name, 0, 15, NULL, &deleted_wchars);
+				lpdis->rcItem.left++;
+				textHost->textServices->TxDraw(DVASPECT_CONTENT, -1, NULL, NULL, lpdis->hDC, NULL, (RECTL*)&lpdis->rcItem, NULL, NULL, NULL, NULL, TXTVIEW_INACTIVE);
+				textHost->textServices->TxSendMessage(EM_SETSEL, 0, -1, &res);
+				textHost->textServices->TxSendMessage(EM_REPLACESEL, 0, (LPARAM)L"", &res);
 			}
-			draw_combobox_text(lpdis->hDC, display_name, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-			SetTextColor(lpdis->hDC, oldTextColor);
-			SelectObject(lpdis->hDC, oldFont);
-			SetBkMode(lpdis->hDC, oldBkMode);
 		} else if (lpdis->CtlID == 9 || lpdis->hwndItem == hComboBoxTopics) {
 			if (!current_peer || !current_peer->is_forum || !current_peer->topics || current_peer->topics->empty()) break;
-			ForumTopic* topic = NULL;
-			if (lpdis->itemID == -1) {
-				for (size_t t_idx = 0; t_idx < current_peer->topics->size(); t_idx++) {
-					if (current_peer->topics->at(t_idx).id == current_peer->active_topic_id) {
-						topic = &current_peer->topics->at(t_idx);
-						break;
-					}
-				}
-				if (!topic && !current_peer->topics->empty()) topic = &current_peer->topics->at(0);
-			} else {
-				if (lpdis->itemID >= 0 && lpdis->itemID < (int)current_peer->topics->size()) {
-					int tid = (int)lpdis->itemData;
-					for (size_t t_idx = 0; t_idx < current_peer->topics->size(); t_idx++) {
-						if (current_peer->topics->at(t_idx).id == tid) {
-							topic = &current_peer->topics->at(t_idx);
-							break;
-						}
-					}
-					if (!topic) topic = &current_peer->topics->at(lpdis->itemID);
-				}
+			ForumTopic* topic = (lpdis->itemID == -1) ? find_topic(current_peer, current_peer->active_topic_id) : find_topic(current_peer, (int)lpdis->itemData);
+			if (!topic) {
+				int idx = (lpdis->itemID >= 0 && lpdis->itemID < (int)current_peer->topics->size()) ? lpdis->itemID : 0;
+				topic = &current_peer->topics->at(idx);
 			}
-			if (!topic) break;
 
-			bool is_edit = (lpdis->itemState & ODS_COMBOBOXEDIT) || (lpdis->rcItem.top == 3);
-			bool is_selected = (lpdis->itemState & ODS_SELECTED) && !is_edit;
+			bool is_selected = (lpdis->itemState & ODS_SELECTED) && !(lpdis->itemState & ODS_COMBOBOXEDIT) && lpdis->rcItem.top != 3;
 			FillRect(lpdis->hDC, &lpdis->rcItem, is_selected ? GetSysColorBrush(COLOR_HIGHLIGHT) : hBrushes[1]);
 
-			// Draw 14x14 topic icon / custom emoji
 			int item_h = lpdis->rcItem.bottom - lpdis->rcItem.top;
-			int icon_size = 14;
-			int icon_y = lpdis->rcItem.top + (item_h - icon_size) / 2;
+			int icon_y = lpdis->rcItem.top + (item_h - 15) / 2;
 			if (icon_y < lpdis->rcItem.top) icon_y = lpdis->rcItem.top;
-			int icon_x = lpdis->rcItem.left + 3;
-			RECT rcIcon;
-			rcIcon.left = icon_x;
-			rcIcon.top = icon_y;
-			rcIcon.right = icon_x + icon_size;
-			rcIcon.bottom = icon_y + icon_size;
+			RECT rcIcon = { lpdis->rcItem.left + 3, icon_y, lpdis->rcItem.left + 17, icon_y + 14 };
 
 			bool icon_drawn = false;
 			if (topic->icon_emoji_id != 0) {
 				wchar_t emoji_path[MAX_PATH];
 				swprintf(emoji_path, L"%s\\%016I64X.ico", get_path(appdata_path, L"custom_emojis"), topic->icon_emoji_id);
-				icon_drawn = draw_topic_icon(lpdis->hDC, emoji_path, &rcIcon, icon_size);
-				if (!icon_drawn && GetFileAttributes(emoji_path) == (DWORD)-1) {
-					unknown_custom_emoji_solver(0, 0, 0, topic->icon_emoji_id, true);
-					get_unknown_custom_emojis();
-				}
+				icon_drawn = paint_emoji_bitmap(lpdis->hDC, emoji_path, &rcIcon);
 			}
 			if (!icon_drawn) {
-				COLORREF crTopic;
-				if (topic->icon_color != 0) {
-					crTopic = RGB((topic->icon_color >> 16) & 0xFF, (topic->icon_color >> 8) & 0xFF, topic->icon_color & 0xFF);
-				} else {
-					crTopic = RGB(111, 185, 240); // default Telegram forum topic blue
-				}
+				COLORREF crTopic = topic->icon_color ? RGB((topic->icon_color >> 16) & 0xFF, (topic->icon_color >> 8) & 0xFF, topic->icon_color & 0xFF) : RGB(111, 185, 240);
 				HBRUSH hBrushTopic = CreateSolidBrush(crTopic);
 				HGDIOBJ hOldBrush = SelectObject(lpdis->hDC, hBrushTopic);
 				HGDIOBJ hOldPen = SelectObject(lpdis->hDC, GetStockObject(NULL_PEN));
@@ -1958,29 +1940,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				DeleteObject(hBrushTopic);
 			}
 
-			// Format topic text with indicators
-			wchar_t topic_str[512];
-			topic_str[0] = 0;
+			wchar_t topic_str[512] = {0}, clean_ttitle[360];
 			if (topic->pinned) wcscat(topic_str, L"[Pin] ");
 			if (topic->closed) wcscat(topic_str, L"[Closed] ");
-
-			const wchar_t* ttitle = get_topic_title(topic);
-			wchar_t clean_ttitle[360];
-			clean_title_for_combobox(ttitle, clean_ttitle, 350);
+			clean_title_for_combobox(get_topic_title(topic), clean_ttitle, 350);
 			wcsncat(topic_str, clean_ttitle, 350);
-
-			// Unread count & mention badges
 			if (topic->unread_count > 0 || topic->unread_mentions_count > 0 || topic->unread_reactions_count > 0) {
 				wchar_t badges[64];
-				if (topic->unread_mentions_count > 0 && topic->unread_reactions_count > 0) {
-					swprintf(badges, L" (%d, @%d, *%d)", topic->unread_count, topic->unread_mentions_count, topic->unread_reactions_count);
-				} else if (topic->unread_mentions_count > 0) {
-					swprintf(badges, L" (%d, @%d)", topic->unread_count, topic->unread_mentions_count);
-				} else if (topic->unread_reactions_count > 0) {
-					swprintf(badges, L" (%d, *%d)", topic->unread_count, topic->unread_reactions_count);
-				} else {
-					swprintf(badges, L" (%d)", topic->unread_count);
-				}
+				if (topic->unread_mentions_count > 0 && topic->unread_reactions_count > 0) swprintf(badges, L" (%d, @%d, *%d)", topic->unread_count, topic->unread_mentions_count, topic->unread_reactions_count);
+				else if (topic->unread_mentions_count > 0) swprintf(badges, L" (%d, @%d)", topic->unread_count, topic->unread_mentions_count);
+				else if (topic->unread_reactions_count > 0) swprintf(badges, L" (%d, *%d)", topic->unread_count, topic->unread_reactions_count);
+				else swprintf(badges, L" (%d)", topic->unread_count);
 				wcsncat(topic_str, badges, 60);
 			}
 
@@ -1988,18 +1958,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			rcText.left += 22;
 			rcText.right -= 4;
 			int oldBkMode = SetBkMode(lpdis->hDC, TRANSPARENT);
-			bool has_cyrillic = string_has_cyrillic(topic_str);
-			if (has_cyrillic && !hFontCyrillic) update_cyrillic_font();
-			HFONT fontToSelect = (has_cyrillic && hFontCyrillic) ? hFontCyrillic : hFonts[1];
-			HGDIOBJ oldFont = SelectObject(lpdis->hDC, fontToSelect);
-			COLORREF oldTextColor;
-			if (lpdis->itemState & ODS_SELECTED && lpdis->rcItem.top != 3) {
-				oldTextColor = SetTextColor(lpdis->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
-			} else if (topic->closed) {
-				oldTextColor = SetTextColor(lpdis->hDC, RGB(128, 128, 128));
-			} else {
-				oldTextColor = SetTextColor(lpdis->hDC, colors[3]);
-			}
+			HGDIOBJ oldFont = SelectObject(lpdis->hDC, hFonts[1]);
+			COLORREF oldTextColor = SetTextColor(lpdis->hDC, is_selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : (topic->closed ? RGB(128, 128, 128) : colors[3]));
 			draw_combobox_text(lpdis->hDC, topic_str, &rcText, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 			SetTextColor(lpdis->hDC, oldTextColor);
 			SelectObject(lpdis->hDC, oldFont);
@@ -2105,10 +2065,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		SetForegroundWindow(hWnd);
 		UpdateWindow(hWnd);
 		SendMessage(hWnd, WM_SIZE, 0, MAKELPARAM(width, height));
-		if (SendMessage(hComboBoxChats, CB_GETCURSEL, 0, 0) == CB_ERR && SendMessage(hComboBoxChats, CB_GETCOUNT, 0, 0) > 0) {
-			SendMessage(hComboBoxChats, CB_SETCURSEL, 0, 0);
-			SendMessage(hWnd, WM_COMMAND, MAKEWPARAM(3, CBN_SELCHANGE), (LPARAM)hComboBoxChats);
-		}
 		break;
 	case WM_TIMER:
 		if (wParam == 0) {
@@ -2524,9 +2480,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 						}
 						if (peer->type != 0) {
 							int reaction_count, reaction_len;
-							if (peer->reaction_list != NULL && !is_valid_reaction_list(peer->reaction_list)) {
-								peer->reaction_list = &reaction_list;
-							}
 							if (peer->reaction_list == &reaction_list) {
 								reaction_count = 0xFFFFFFFF;
 								fwrite(&reaction_count, 4, 1, f);
@@ -2552,10 +2505,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					fwrite(folders[i].id, 1, 4, f);
 					fwrite(&folders[i].count, 4, 1, f);
 					fwrite(&folders[i].pinned_count, 4, 1, f);
-					fwrite(folders[i].peers, 4, folders[i].count, f);
-					int name_len = wcslen(folders[i].name)+1;
+					if (folders[i].count > 0 && folders[i].peers) fwrite(folders[i].peers, 4, folders[i].count, f);
+					int name_len = folders[i].name ? (wcslen(folders[i].name) + 1) : 1;
 					fwrite(&name_len, 4, 1, f);
-					fwrite(folders[i].name, 2, name_len, f);
+					if (folders[i].name) fwrite(folders[i].name, 2, name_len, f);
+					else { wchar_t dummy = 0; fwrite(&dummy, 2, 1, f); }
 				}
 				fwrite(&reaction_hash, 4, 1, f);
 				int reactions_count = reaction_list.size();
@@ -3212,14 +3166,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		MultiByteToWideChar(CP_ACP, 0, full_path_a, -1, exe_path, MAX_PATH);
 	}
 
-	if (lpCmdLine && strstr(lpCmdLine, "/uninstall")) {
+	if (lpCmdLine && wcsstr((wchar_t*)lpCmdLine, L"/uninstall")) {
 		int result = MessageBox(NULL, L"Delete user data?", L"Confirm", MB_YESNO | MB_ICONQUESTION);
 		if (result == IDYES) {
 			SHFILEOPSTRUCT file_op = {NULL, FO_DELETE, appdata_path, NULL, FOF_NOCONFIRMATION | FOF_NOERRORUI, false, 0, L""};
 			SHFileOperation(&file_op);
 		}
 		return 0;
-	} else if (lpCmdLine && strstr(lpCmdLine, "/progman")) {
+	} else if (lpCmdLine && wcsstr((wchar_t*)lpCmdLine, L"/progman")) {
 		DWORD idInst = 0;
 		if (DdeInitialize(&idInst, NULL, APPCMD_CLIENTONLY, 0) != DMLERR_NO_ERROR) return 1;
 		HSZ service_topic = DdeCreateStringHandle(idInst, L"Progman", CP_WINUNICODE);
@@ -3230,7 +3184,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		wchar_t* cmdStr = L"[DeleteGroup(\"Telegacy\")]";
 		DdeClientTransaction((LPBYTE)cmdStr, (wcslen(cmdStr) + 1) * 2, hConv, 0, 0, XTYP_EXECUTE, 1000, NULL);
 
-		if (strstr(lpCmdLine, "_install")) {
+		if (wcsstr((wchar_t*)lpCmdLine, L"_install")) {
 			wchar_t* cmdStr = L"[CreateGroup(\"Telegacy\")]";
 			DdeClientTransaction((LPBYTE)cmdStr, (wcslen(cmdStr) + 1) * 2, hConv, 0, 0, XTYP_EXECUTE, 1000, NULL);
 			wchar_t cmdStr2[MAX_PATH];
@@ -3254,7 +3208,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 
 	InitializeCriticalSection(&csSock);
 	InitializeCriticalSection(&csCM);
+#ifdef _DEBUG
 	InitializeCriticalSection(&csLog);
+#endif
 	if (GetFileAttributes(appdata_path) == -1) {
 		CreateDirectory(appdata_path, NULL);
 		wcscat(appdata_path, L"\\custom_emojis");
@@ -3262,36 +3218,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		wchar_t* p = wcsrchr(appdata_path, L'\\');
 		if (p) *(p + 1) = 0;
 	} else wcscat(appdata_path, L"\\");
-
-	telegacy_log("=== Telegacy started (Layer %d) ===", MTPROTO_LAYER);
-	telegacy_log("AppData: %S", appdata_path);
-
-	FILE* f_dcs = _wfopen(get_path(appdata_path, L"DCs.dat"), L"rb");
-	if (f_dcs) fclose(f_dcs);
-	else {
-		f_dcs = _wfopen(get_path(appdata_path, L"DCs.dat"), L"wb");
-		if (f_dcs) {
-			int def_this_dc = 2;
-			int def_dc_count = 5;
-			fwrite(&def_this_dc, 4, 1, f_dcs);
-			fwrite(&def_dc_count, 4, 1, f_dcs);
-			static const char* init_dc_ips[] = {
-				"149.154.175.55",  // DC 1
-				"149.154.167.50",  // DC 2
-				"149.154.175.100", // DC 3
-				"149.154.167.92",  // DC 4
-				"91.108.56.122"    // DC 5
-			};
-			int def_port = 443;
-			for (int d = 0; d < 5; d++) {
-				char ip_buf[16] = {0};
-				strncpy(ip_buf, init_dc_ips[d], 15);
-				fwrite(ip_buf, 1, 16, f_dcs);
-				fwrite(&def_port, 4, 1, f_dcs);
-			}
-			fclose(f_dcs);
-		}
-	}
 
 	int winver = LOBYTE(LOWORD(GetVersion()));
 	if (winver == 3) {
@@ -3487,7 +3413,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	dcInfoMain.ready = false;
 	FILE* f = _wfopen(get_path(appdata_path, L"session.dat"), L"rb+");
 	if (f) {
-		telegacy_log("Loaded session.dat: user is authorized");
 		BYTE buf[100];
 		memset(buf, 0, 16);
 		write_le(buf + 16, 20, 4);
@@ -3513,15 +3438,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		fread(&qts, 4, 1, f);
 		fread(&date, 4, 1, f);
 		fclose(f);
-		telegacy_log("Session data: seq_no=%d, pts=%d, qts=%d, date=%d", dcInfoMain.current_seq_no, pts, qts, date);
 	} else {
-		telegacy_log("No session.dat found, creating auth key for login");
 		create_auth_key(&dcInfoMain);
 	}
 
 	SetTimer(hMain, 1, 45000, NULL);
 	if (!dcInfoMain.authorized) {
-		telegacy_log("Showing login dialog");
 		BYTE buffer[24] = {0};
 		LONG dlgUnits = GetDialogBaseUnits();
 		DLGTEMPLATE *dlg = (DLGTEMPLATE*)buffer;
@@ -3531,7 +3453,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		if (current_dialog) DestroyWindow(current_dialog);
 		current_dialog = CreateDialogIndirect(GetModuleHandle(NULL), dlg, NULL, DlgProcLogin);
 	} else {
-		telegacy_log("User authorized, requesting future salts to start data load");
 		get_lang_string("a_upd", lang_str, NULL);
 		SetWindowText(infoLabel, lang_str);
 		get_future_salt(&dcInfoMain);

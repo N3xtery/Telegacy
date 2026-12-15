@@ -1,5 +1,5 @@
 /*
-Copyright Â© 2026 N3xtery
+Copyright © 2026 N3xtery
 
 This file is part of Telegacy.
 
@@ -140,9 +140,7 @@ void insert_image(HWND hRichEdit, HMETAFILEPICT hMetaFilePict, HBITMAP hBitmap) 
 
 		hr = pRichEditOle->InsertObject(&reobject);
 		pObject->Release();
-	} else {
-		hr = E_FAIL;
-	}
+	} else hr = E_FAIL;
 	if (hr != S_OK) {
 		wchar_t placeholder[] = {0xFE0F, 0};
 		riched_write(hRichEdit, placeholder);
@@ -151,7 +149,7 @@ void insert_image(HWND hRichEdit, HMETAFILEPICT hMetaFilePict, HBITMAP hBitmap) 
 	pClientSite->Release();
 	pStorage->Release();
 	pLockBytes->Release();
-	pRichEditOle->Release();
+    pRichEditOle->Release();
 }
 
 int utf8_to_wide(BYTE* src, wchar_t* str, int length) {
@@ -173,18 +171,16 @@ int utf8_to_wide(BYTE* src, wchar_t* str, int length) {
         } else if ((src[i] & 0xF8) == 0xF0) {
             code = src[i] & 0x07;
             cont_bytes = 3;
-        } else {
-            continue;
-        }
+        } else continue;
 
         if (i + cont_bytes >= length) break;
 
-        for (int j = 0; j < cont_bytes; j++)
+		for (int j = 0; j < cont_bytes; j++)
             code = (code << 6) | (src[i + 1 + j] & 0x3F);
 
         i += cont_bytes;
         if (str == NULL) {
-            str_pos += (code <= 0xFFFF) ? 1 : 2;
+			str_pos += (code <= 0xFFFF) ? 1 : 2;
             continue;
         }
         if (code <= 0xFFFF) str[str_pos++] = (wchar_t)code;

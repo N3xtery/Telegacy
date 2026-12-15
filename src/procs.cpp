@@ -1,5 +1,5 @@
 /*
-Copyright Â© 2026 N3xtery
+Copyright © 2026 N3xtery
 
 This file is part of Telegacy.
 
@@ -1013,7 +1013,7 @@ INT_PTR CALLBACK DlgProcInfo(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) 
 			SetWindowText(infoLabel, lang_str);
 		} else {
 			wchar_t str[75];
-			swprintf(str, L"v%s  |  Copyright Â© 2026 N3xtery  |  GNU GPL v3 License", version);
+			swprintf(str, L"v%s  |  Copyright © 2026 N3xtery  |  GNU GPL v3 License", version);
 			SetWindowText(infoLabel, str);
 		}
 		apply_fonts(hDlg);
@@ -1791,21 +1791,21 @@ LRESULT CALLBACK WndProcChat(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 		if (editing_msg_id) SendMessage(hMain, WM_COMMAND, MAKEWPARAM(8, 0), 0);
 		break;
 	}
-	case WM_RBUTTONDOWN:
-	case WM_LBUTTONDOWN: {
+	case WM_RBUTTONDOWN: {
 		POINT pt;
 		GetCursorPos(&pt);
 		ScreenToClient(hWnd, &pt);
 		unsigned int last_visible_char = SendMessage(hWnd, EM_CHARFROMPOS, 0, (LPARAM)&pt);
 		SendMessage(chat, EM_SETSEL, last_visible_char, last_visible_char);
 		HideCaret(hWnd);
-		if (current_peer && current_peer->unread_msgs_count > 0) mark_active_chat_seen();
 		break;
 	}
-	case WM_PAINT:
 	case WM_LBUTTONUP:
 		HideCaret(hWnd);
 		if (current_peer && current_peer->unread_msgs_count > 0) mark_active_chat_seen();
+		break;
+	case WM_PAINT:
+		HideCaret(hWnd);
 		break;
 	case WM_KEYDOWN:
 		switch (wParam) {

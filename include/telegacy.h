@@ -1,5 +1,5 @@
 /*
-Copyright Â© 2026 N3xtery
+Copyright © 2026 N3xtery
 
 This file is part of Telegacy.
 
@@ -26,7 +26,9 @@ You should have received a copy of the GNU General Public License along with Tel
 #include <process.h>
 #include <stdlib.h>
 #include <stdio.h>
+#ifdef _DEBUG
 #include <stdarg.h>
+#endif
 #include <richedit.h>
 #include <oleidl.h>
 #include <richole.h>
@@ -249,13 +251,6 @@ struct NOTIFYICONDATAV2 {
     DWORD dwInfoFlags;
 };
 
-struct NotificationContext {
-    BYTE peer_id[8];
-    int topic_id;
-    int message_id;
-};
-extern NotificationContext active_balloon_ctx;
-
 extern wchar_t* version;
 
 extern BYTE pubkey_der[];
@@ -264,7 +259,10 @@ extern unsigned int pubkey_der_len;
 
 extern prng_state prng;
 extern hash_state md;
-extern CRITICAL_SECTION csSock, csCM, csLog;
+extern CRITICAL_SECTION csSock, csCM;
+#ifdef _DEBUG
+extern CRITICAL_SECTION csLog;
+#endif
 
 extern DCInfo dcInfoMain;
 extern int time_diff;
@@ -341,6 +339,8 @@ extern std::list<DCInfo> active_dcs;
 extern int muted_types[3];
 extern int total_unread_msgs_count;
 extern BYTE notification_peer_id[8];
+extern int pending_notif_msg_id;
+extern BYTE notify_req_msg_id[3][8];
 extern BYTE difference_msg_id[8];
 extern std::vector<UnmuteTimer> unmuteTimers;
 extern bool dragging;
@@ -513,6 +513,7 @@ void get_future_salt(DCInfo* dcInfo);
 int update_own_status(bool status);
 void get_history();
 void get_forum_topics(Peer* peer);
+ForumTopic* find_topic(Peer* peer, int topic_id);
 const wchar_t* get_topic_title(ForumTopic* topic);
 void set_typing(int cons, int add);
 void make_seen(Message* message);
@@ -523,6 +524,7 @@ int array_find(BYTE* buf, BYTE* find, int find_len, int find_count, int max_len 
 int parse_chat_participants(BYTE* buf, int offset, int chat_users_count, std::vector<Peer>* chat_users, int max_len = 500000);
 Peer* get_peer_by_id(const BYTE* id);
 bool is_valid_peer_constructor(int cons, int type);
+bool is_message_constructor(int cons);
 int place_peer(BYTE* unenc_query, Peer* peer, bool peer_name);
 void set_reply_tofront(int i, BYTE* message, int j);
 void get_date(wchar_t* buf, int date_init, bool preposition);
@@ -539,7 +541,6 @@ void register_themes();
 void set_permissions(BYTE* unenc_response, Peer* peer);
 void get_channel_difference(Peer* peer);
 void get_peerid_from_msg(BYTE* unenc_response, BYTE** id, BYTE** msg_id);
-BYTE* get_message_peer_id(BYTE* message);
 int get_msg_id_from_raw(BYTE* message);
 void get_myself();
 HBITMAP jpg_to_bmp(BYTE* unenc_response, int myjpg_size);
@@ -561,59 +562,16 @@ void get_unknown_custom_emojis();
 void exit_telegacy();
 int save_dcs(BYTE* unenc_response, BYTE* this_dc);
 void apply_notifysettings(BYTE* unenc_response, int* mute_until, bool* notifications_muted, __int64 id);
-void init_peer_defaults(Peer* peer, const BYTE* id = NULL, char type = 0, bool is_forum = false);
 void new_msg_notification(Peer* peer, BYTE* msg_bytes, bool groupmed, int topic_id = 0, int message_id = 0, bool mentioned = false, bool silent = false);
 void update_total_unread_msgs_count(int new_total_unread_msgs_count);
 void click_on_notification();
-void navigate_to_notification(NotificationContext* ctx);
-void select_topic_by_id(int topic_id);
 void mark_active_chat_seen(int specific_msg_id = 0);
-extern int pending_notif_msg_id;
-extern BYTE notify_req_msg_id[3][8];
 void sync_notifications();
 void update_category_unread_count(int type, bool now_muted);
-inline bool is_peer_individually_muted(Peer* peer) {
-	if (!peer) return false;
-	if (peer->notifications_muted) return true;
-	if (peer->mute_until > 0) {
-		if (peer->mute_until > current_time()) return true;
-		peer->mute_until = 0;
-	}
-	return false;
-}
-inline int get_peer_notify_type(Peer* peer) {
-	if (!peer) return 0;
-	if (peer->type == 2) {
-		if (peer->is_forum || !peer->is_broadcast) return 1;
-		return 2;
-	}
-	return peer->type;
-}
-inline bool is_peer_muted(Peer* peer) {
-	if (!peer) return false;
-	if (is_peer_individually_muted(peer)) return true;
-	if (peer->mute_until == -1) return false;
-	int ntype = get_peer_notify_type(peer);
-	return (muted_types[ntype] > 0);
-}
+int get_peer_notify_type(Peer* peer);
+bool is_peer_muted(Peer* peer);
 int write_init_connection(BYTE* buf);
 void send_init_connection(DCInfo* dcInfo);
-wchar_t* get_winver();
-inline bool is_message_service_constructor(int cons) {
-	return cons == TL_MESSAGE_SERVICE;
-}
-inline bool is_message_constructor(int cons) {
-	return cons == TL_MESSAGE ||
-	       cons == TL_MESSAGE_SERVICE ||
-	       cons == TL_MESSAGE_EMPTY;
-}
-inline bool is_updates_boundary(unsigned int cons) {
-	return cons == TL_VECTOR ||
-	       cons == TL_USER || cons == TL_USER_EMPTY ||
-	       cons == TL_CHAT || cons == TL_CHAT_FORBIDDEN || cons == TL_CHAT_EMPTY ||
-	       cons == TL_CHANNEL || cons == TL_CHANNEL_FORBIDDEN;
-}
-
 int get_message_topic_id(BYTE* msgrpl, Peer* peer = NULL);
 void remove_notification();
 void get_dll_version(wchar_t* dll, DWORD* minor, DWORD* major);
@@ -646,7 +604,15 @@ LRESULT back_brush(HDC hDC);
 void get_lang_string(char* id, wchar_t* wdest, char* dest);
 void update_toolbar();
 void nt3_combobox_fit(HWND comboBox);
+void update_cyrillic_font();
+bool string_has_cyrillic(const wchar_t* str);
+void clean_title_for_combobox(const wchar_t* src, wchar_t* dst, int max_chars);
+void draw_combobox_text(HDC hDC, const wchar_t* str, RECT* rc, UINT format);
+#ifdef _DEBUG
 void telegacy_log(const char* format, ...);
+#else
+inline void telegacy_log(const char*, ...) {}
+#endif
 
 // message.cpp
 int message_handler(bool to_front, BYTE* message, bool update_order, bool editing, bool rplhelper, bool dry_run = false);
@@ -682,7 +648,6 @@ unsigned __stdcall UpdateWorker(void* param);
 
 // offsets.cpp
 int forumtopic_offset(BYTE* unenc_response, ForumTopic* topic);
-int draftmessage_offset(BYTE* unenc_response);
 int msgfwd_offset(BYTE* unenc_response);
 int messagemedia_offset(BYTE* unenc_response);
 int msgrpl_offset(BYTE* unenc_response);
@@ -704,14 +669,5 @@ int chatreactions_offset(BYTE* unenc_response, Peer* peer);
 int geo_offset(BYTE* unenc_response);
 int chatphoto_offset(BYTE* unenc_response);
 int inputchannel_offset(BYTE* unenc_response);
-int inputpeer_offset(BYTE* unenc_response);
 int story_offset(BYTE* unenc_response);
-
-void update_cyrillic_font();
-bool string_has_cyrillic(const wchar_t* str);
-void clean_title_for_combobox(const wchar_t* src, wchar_t* dst, int max_chars);
-bool draw_topic_icon(HDC hDC, const wchar_t* emoji_path, const RECT* rcIcon, int icon_size);
-void draw_combobox_text(HDC hDC, const wchar_t* str, RECT* rc, UINT format);
-bool is_valid_reaction_list(std::vector<wchar_t*>* ptr);
-bool is_valid_topics_vector(std::vector<ForumTopic>* ptr);
-HICON load_icon_file(const wchar_t* path, int cx = 0, int cy = 0);
+int chattheme_offset(BYTE* unenc_response);

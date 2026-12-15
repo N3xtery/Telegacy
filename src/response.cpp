@@ -1,5 +1,5 @@
 /*
-Copyright Â© 2026 N3xtery
+Copyright © 2026 N3xtery
 
 This file is part of Telegacy.
 
@@ -12,193 +12,154 @@ You should have received a copy of the GNU General Public License along with Tel
 
 #include <telegacy.h>
 
+static bool is_updates_boundary(unsigned int cons) {
+	return cons == TL_VECTOR ||
+		cons == TL_USER || cons == TL_USER_EMPTY ||
+		cons == TL_CHAT || cons == TL_CHAT_FORBIDDEN || cons == TL_CHAT_EMPTY ||
+		cons == TL_CHANNEL || cons == TL_CHANNEL_FORBIDDEN;
+}
 
-// Core & Auth
-#define TL_PONG                             0x347773c5 // pong
-#define TL_CONFIG                           0xcc1a241e // config
-#define TL_AUTH_SENT_CODE                   0x5e002502 // auth.sentCode
-#define TL_ACCOUNT_PASSWORD                 0x957b50fb // account.password
-#define TL_AUTH_CHECK_PASSWORD              0xd18b4d16 // auth.checkPassword
-#define TL_INPUT_CHECK_PASSWORD_SRP         0xd27ff082 // inputCheckPasswordSRP
-#define TL_AUTH_LOGIN_TOKEN_SUCCESS         0x390d5c5e // auth.loginTokenSuccess
-#define TL_AUTH_AUTHORIZATION               0x2ea2c0d4 // auth.authorization
-#define TL_AUTH_EXPORTED_AUTHORIZATION      0xb434e2b8 // auth.exportedAuthorization
-#define TL_AUTH_IMPORT_AUTHORIZATION        0xa57a7dad // auth.importAuthorization
-#define TL_AUTH_IMPORT_LOGIN_TOKEN          0x95ac5ce4 // auth.importLoginToken
-#define TL_AUTH_EXPORT_LOGIN_TOKEN          0xb7e085fe // auth.exportLoginToken
-#define TL_AUTH_LOGGED_OUT                  0xc3a2835f // auth.loggedOut
-#define TL_AUTH_LOGIN_TOKEN_MIGRATE_TO      0x068e9916 // auth.loginTokenMigrateTo
-#define TL_AUTH_LOGIN_TOKEN                 0x629f1980 // auth.loginToken
-#define TL_BAD_SERVER_SALT                  0xedab447b // bad_server_salt
-#define TL_GZIP_PACKED                      0x3072cfa1 // gzip_packed
-#define TL_FUTURE_SALTS                     0xae500895 // future_salts
-#define TL_MSG_DETAILED_INFO                0x276d3ec6 // msg_detailed_info
-#define TL_MSGS_ACK                         0x62d6b459 // msgs_ack
-#define TL_RECEIVED_NOTIFY_MESSAGE          0xa384b779 // receivedNotifyMessage
+static bool is_general_topic(const ForumTopic* t) {
+	return t->id == 1 || t->title_missing || (t->title && _wcsicmp(t->title, L"General") == 0);
+}
 
-// Users & Account
-#define TL_USERS_GET_USERS                  0x0d91a548 // users.getUsers
-#define TL_INPUT_USER_SELF                  0xf7c1b13f // inputUserSelf
-#define TL_USERS_USER_FULL                  0x3b6d152e // users.userFull
-#define TL_USER_FULL                        0x06cbe645 // userFull
-#define TL_USER_STATUS_EMPTY                0x09d05049 // userStatusEmpty
-#define TL_ACCOUNT_GET_CHAT_THEMES          0xd638de89 // account.getChatThemes
-#define TL_ACCOUNT_THEMES                   0x9a3d8c6d // account.themes
-#define TL_ACCOUNT_THEMES_NOT_MODIFIED      0xf41eb622 // account.themesNotModified
-#define TL_CHAT_THEME                       0xc3dffc04 // chatTheme
-#define TL_BASE_THEME_CLASSIC               0xc3a12462 // baseThemeClassic
-#define TL_BASE_THEME_DAY                   0xfbd81688 // baseThemeDay
-#define TL_BUSINESS_AWAY_SCHEDULE_CUSTOM    0xcc4d9ecc // businessAwayMessageScheduleCustom
+static void merge_forum_topic(ForumTopic* dst, ForumTopic* src, bool short_topic) {
+	if (src->title) {
+		if (dst->title) free(dst->title);
+		dst->title = src->title;
+	}
+	dst->closed = src->closed;
+	dst->icon_color = src->icon_color;
+	dst->icon_emoji_id = src->icon_emoji_id;
+	if (!short_topic) {
+		dst->pinned = src->pinned;
+		dst->hidden = src->hidden;
+		dst->title_missing = src->title_missing;
+		dst->top_message = src->top_message;
+		if (src->read_inbox_max_id > dst->read_inbox_max_id) dst->read_inbox_max_id = src->read_inbox_max_id;
+		if (src->top_message > 0 && dst->read_inbox_max_id >= src->top_message) dst->unread_count = 0;
+		else if (dst->read_inbox_max_id <= src->read_inbox_max_id) dst->unread_count = src->unread_count;
+		dst->unread_mentions_count = src->unread_mentions_count;
+		dst->unread_reactions_count = src->unread_reactions_count;
+	}
+}
 
-// Messages & History & Reactions
-#define TL_MESSAGES_MESSAGES                0x1d73e7ea // messages.messages
-#define TL_MESSAGES_MESSAGES_SLICE          0x5f206716 // messages.messagesSlice
-#define TL_MESSAGES_CHANNEL_MESSAGES        0xc776ba4e // messages.channelMessages
-#define TL_MESSAGES_FORUM_TOPICS            0x367617d3 // messages.forumTopics
-#define TL_MESSAGES_AFFECTED_MESSAGES       0x84d19185 // messages.affectedMessages
-#define TL_MESSAGES_AFFECTED_HISTORY        0xb45c69d1 // messages.affectedHistory
-#define TL_MESSAGES_DIALOG_FILTERS          0x2ad93719 // messages.dialogFilters
-#define TL_DIALOG_FILTER                    0xaa472651 // dialogFilter
-#define TL_MESSAGES_GET_AVAILABLE_REACTIONS 0x18dea0ac // messages.getAvailableReactions
-#define TL_MESSAGES_AVAILABLE_REACTIONS     0x768e3aad // messages.availableReactions
-#define TL_MESSAGES_AVAILABLE_REACTIONS_NOT_MODIFIED 0x9f071957 // messages.availableReactionsNotModified
+static int upsert_forum_topics(Peer* peer, BYTE* buf, int length, bool from_topics_rpc) {
+	if (length < 8 || read_le(buf, 4) != TL_VECTOR) return 0;
+	int topics_count = read_le(buf + 4, 4);
+	int offset = 8;
+	if (peer && (from_topics_rpc || topics_count > 0)) {
+		peer->is_forum = true;
+		if (!peer->topics) peer->topics = new std::vector<ForumTopic>();
+	}
+	for (int t = 0; t < topics_count; t++) {
+		if (offset > length - 8) break;
+		int topic_cons = read_le(buf + offset, 4);
+		bool deleted_topic = (topic_cons == TL_FORUM_TOPIC_DELETED);
+		bool short_topic = (topic_cons == TL_FORUM_TOPIC) && (read_le(buf + offset + 4, 4) & (1 << 5));
+		ForumTopic ft;
+		memset(&ft, 0, sizeof(ForumTopic));
+		int step = forumtopic_offset(buf + offset, peer ? &ft : NULL);
+		if (step <= 0 || offset + step > length) break;
+		offset += step;
+		if (!peer || !peer->topics) continue;
+		if (deleted_topic) {
+			for (size_t k = 0; k < peer->topics->size(); k++) {
+				if (peer->topics->at(k).id == ft.id) {
+					if (peer->topics->at(k).title) free(peer->topics->at(k).title);
+					peer->topics->erase(peer->topics->begin() + k);
+					if (!from_topics_rpc && IsWindowVisible(hComboBoxTopics)) SendMessage(hComboBoxTopics, CB_DELETESTRING, k, 0);
+					if (peer->active_topic_id == ft.id) {
+						peer->active_topic_id = 1;
+						for (size_t g = 0; g < peer->topics->size(); g++) {
+							if (peer->topics->at(g).id == 1) {
+								if (!from_topics_rpc) SendMessage(hComboBoxTopics, CB_SETCURSEL, g, 0);
+								break;
+							}
+						}
+					}
+					break;
+				}
+			}
+			continue;
+		}
+		if (ft.id <= 0) { if (ft.title) free(ft.title); continue; }
+		ForumTopic* existing = find_topic(peer, ft.id);
+		if (!existing && is_general_topic(&ft)) {
+			for (size_t k = 0; k < peer->topics->size(); k++) {
+				if (is_general_topic(&peer->topics->at(k))) { existing = &peer->topics->at(k); break; }
+			}
+		}
+		if (existing) merge_forum_topic(existing, &ft, short_topic);
+		else {
+			if (ft.top_message > 0 && ft.read_inbox_max_id >= ft.top_message) ft.unread_count = 0;
+			peer->topics->push_back(ft);
+		}
+	}
+	if (!peer || !peer->is_forum || !peer->topics) return offset;
+	if (!from_topics_rpc && peer->topics->empty()) return offset;
 
-// Chats & Channels
-#define TL_MESSAGES_CHAT_FULL               0xe5d7d19c // messages.chatFull
-#define TL_CHAT_FULL                        0x2633421b // chatFull
-#define TL_CHANNEL_FULL                     0xe4e0b29d // channelFull
-#define TL_CHANNEL_LOCATION                 0x209b82db // channelLocation
-#define TL_CHAT_PARTICIPANTS                0x3cbc93f8 // chatParticipants
+	bool has_gen = false;
+	for (size_t g = 0; g < peer->topics->size(); g++) {
+		if (is_general_topic(&peer->topics->at(g))) { has_gen = true; break; }
+	}
+	if (!has_gen) {
+		ForumTopic ft;
+		memset(&ft, 0, sizeof(ForumTopic));
+		ft.id = 1;
+		ft.title = _wcsdup(L"General");
+		peer->topics->insert(peer->topics->begin(), ft);
+	}
 
-// Files & Upload
-#define TL_UPLOAD_FILE                      0x096a18d5 // upload.file
-#define TL_PHOTOS_PHOTO                     0x20212ca8 // photos.photo
-#define TL_INPUT_PEER_CHAT                  0x35a95cb9 // inputPeerChat
-#define TL_INPUT_PHOTO                      0x3bb3b94a // inputPhoto
-#define TL_INPUT_DOCUMENT                   0x1abfb575 // inputDocument
-#define TL_DOCUMENT                         0x8fd4c4d8 // document
-#define TL_INPUT_MEDIA_PHOTO                0xe3af4434 // inputMediaPhoto
-#define TL_INPUT_MEDIA_DOCUMENT             0xa8763ab5 // inputMediaDocument
-
-// Updates & Differences
-#define TL_UPDATES_GET_DIFFERENCE           0x19c2f763 // updates.getDifference
-#define TL_UPDATES_STATE                    0xa56c2a3e // updates.state
-#define TL_UPDATES_DIFFERENCE               0x00f49ca0 // updates.difference
-#define TL_UPDATES_DIFFERENCE_SLICE         0xa8fb1981 // updates.differenceSlice
-#define TL_UPDATES_DIFFERENCE_EMPTY         0x5d75a138 // updates.differenceEmpty
-#define TL_UPDATES_CHANNEL_DIFFERENCE       0x2064674e // updates.channelDifference
-#define TL_UPDATES_CHANNEL_DIFFERENCE_EMPTY 0x3e11affb // updates.channelDifferenceEmpty
-#define TL_UPDATES_CHANNEL_DIFFERENCE_TOO_LONG 0xa4bcc6fe // updates.channelDifferenceTooLong
-#define TL_UPDATE_SHORT_MESSAGE             0x313bc7f8 // updateShortMessage
-#define TL_UPDATE_SHORT_CHAT_MESSAGE        0x4d6deea5 // updateShortChatMessage
-#define TL_UPDATE_SHORT_SENT_MESSAGE        0x9015e101 // updateShortSentMessage
-
-// Update Constructors
-#define TL_UPDATE_USER_TYPING               0x2a17bf5c // updateUserTyping
-#define TL_UPDATE_CHAT_USER_TYPING          0x83487af0 // updateChatUserTyping
-#define TL_UPDATE_CHANNEL_USER_TYPING       0x8c88c923 // updateChannelUserTyping
-#define TL_UPDATE_USER_STATUS               0xe5bdf8de // updateUserStatus
-#define TL_UPDATE_READ_CHANNEL_OUTBOX       0xb75f99a9 // updateReadChannelOutbox
-#define TL_UPDATE_READ_HISTORY_OUTBOX       0x2f2f21bf // updateReadHistoryOutbox
-#define TL_UPDATE_READ_CHANNEL_INBOX        0x922e6e10 // updateReadChannelInbox
-#define TL_UPDATE_READ_HISTORY_INBOX        0x9e84bc99 // updateReadHistoryInbox
-#define TL_UPDATE_CHAT_PARTICIPANTS         0x07761198 // updateChatParticipants
-#define TL_UPDATE_EDIT_MESSAGE              0xe40370a3 // updateEditMessage
-#define TL_UPDATE_EDIT_CHANNEL_MESSAGE      0x1b3f4df7 // updateEditChannelMessage
-#define TL_UPDATE_CHANNEL_MSG_VIEWS         0xf226ac08 // updateChannelMessageViews
-#define TL_UPDATE_MESSAGE_REACTIONS         0x1e297bfa // updateMessageReactions
-#define TL_UPDATE_DELETE_MESSAGES           0xa20db0e5 // updateDeleteMessages
-#define TL_UPDATE_CHAT_DEFAULT_BANNED_RIGHTS 0x54c01850 // updateChatDefaultBannedRights
-#define TL_UPDATE_USER_NAME                 0xa7848924 // updateUserName
-#define TL_UPDATE_NEW_MESSAGE               0x1f2b0afd // updateNewMessage
-#define TL_UPDATE_NEW_CHANNEL_MESSAGE       0x62ba04d9 // updateNewChannelMessage
-#define TL_UPDATE_DIALOG_FILTER             0x26ffde7d // updateDialogFilter
-#define TL_UPDATE_DIALOG_FILTER_ORDER       0xa5d72105 // updateDialogFilterOrder
-#define TL_UPDATE_CHAT                      0xf89a6a4e // updateChat
-#define TL_UPDATE_CHANNEL                   0x635b4c09 // updateChannel
-#define TL_UPDATE_USER                      0x20529438 // updateUser
-#define TL_UPDATE_LOGIN_TOKEN               0x564fe691 // updateLoginToken
-#define TL_UPDATE_DC_OPTIONS                0x8e5e9873 // updateDcOptions
-#define TL_UPDATE_NOTIFY_SETTINGS           0xbec268ef // updateNotifySettings
-#define TL_UPDATE_CHANNEL_TOO_LONG          0x108d941f // updateChannelTooLong
-#define TL_UPDATE_PTS_CHANGED               0x3354678f // updatePtsChanged
-#define TL_UPDATE_MESSAGE_ID                0x4e90bfd6 // updateMessageID
-
-// Notify Peer
-#define TL_NOTIFY_PEER                      0x9fd40bd8 // notifyPeer
-#define TL_NOTIFY_USERS                     0xb4c83b4c // notifyUsers
-#define TL_NOTIFY_CHATS                     0xc007cec3 // notifyChats
-#define TL_NOTIFY_BROADCASTS                0xd612e8ef // notifyBroadcasts
-
-// Send Message Actions (in typing updates)
-#define TL_SEND_MSG_CANCEL_ACTION           0xfd5ec8f5 // sendMessageCancelAction
-#define TL_SEND_MSG_TYPING_ACTION           0x16bf744e // sendMessageTypingAction
-#define TL_SEND_MSG_RECORD_VIDEO_ACTION     0xa187d66f // sendMessageRecordVideoAction
-#define TL_SEND_MSG_UPLOAD_VIDEO_ACTION     0xe9763aec // sendMessageUploadVideoAction
-#define TL_SEND_MSG_RECORD_AUDIO_ACTION     0xd52f73f7 // sendMessageRecordAudioAction
-#define TL_SEND_MSG_UPLOAD_AUDIO_ACTION     0xf351d7ab // sendMessageUploadAudioAction
-#define TL_SEND_MSG_UPLOAD_PHOTO_ACTION     0xd1d34a26 // sendMessageUploadPhotoAction
-#define TL_SEND_MSG_UPLOAD_DOCUMENT_ACTION  0xaa0cd9e4 // sendMessageUploadDocumentAction
-#define TL_SEND_MSG_RECORD_ROUND_ACTION     0x88f27fbc // sendMessageRecordRoundAction
-#define TL_SEND_MSG_UPLOAD_ROUND_ACTION     0x243e1c66 // sendMessageUploadRoundAction
-#define TL_SEND_MSG_CHOOSE_STICKER_ACTION   0xb05ac6b1 // sendMessageChooseStickerAction
+	if (from_topics_rpc || !IsWindowVisible(hComboBoxTopics)) {
+		SendMessage(hComboBoxTopics, CB_RESETCONTENT, 0, 0);
+		for (size_t i = 0; i < peer->topics->size(); i++) {
+			ForumTopic* ft = &peer->topics->at(i);
+			SendMessage(hComboBoxTopics, CB_ADDSTRING, 0, (LPARAM)get_topic_title(ft));
+			SendMessage(hComboBoxTopics, CB_SETITEMDATA, i, (LPARAM)ft->id);
+			if (from_topics_rpc && ft->icon_emoji_id != 0) unknown_custom_emoji_solver(0, 0, 0, ft->icon_emoji_id, true);
+		}
+		get_unknown_custom_emojis();
+		int cur_sel = 0;
+		if (from_topics_rpc) {
+			int target_tid = peer->requested_topic_id > 0 ? peer->requested_topic_id : peer->active_topic_id;
+			peer->requested_topic_id = 0;
+			if (target_tid > 0) {
+				for (size_t i = 0; i < peer->topics->size(); i++) {
+					if (peer->topics->at(i).id == target_tid) { cur_sel = i; break; }
+				}
+			}
+			peer->active_topic_id = peer->topics->at(cur_sel).id;
+		} else if (peer->active_topic_id == 0) {
+			peer->active_topic_id = peer->topics->at(0).id;
+		}
+		SendMessage(hComboBoxTopics, CB_SETCURSEL, cur_sel, 0);
+		ShowWindow(hComboBoxTopics, SW_SHOW);
+		SendMessage(hMain, WM_SIZE, 0, MAKELPARAM(width, height));
+		if (from_topics_rpc) {
+			status_bar_status(peer);
+			if (messages.empty()) {
+				SendMessage(chat, WM_SETTEXT, 0, (LPARAM)L"");
+				no_more_msgs = false;
+				getting_history = false;
+				get_history();
+			}
+		}
+	} else {
+		get_unknown_custom_emojis();
+		InvalidateRect(hComboBoxTopics, NULL, TRUE);
+	}
+	return offset;
+}
 
 void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement, int length) {
 	unsigned int constructor = read_le(unenc_response, 4);
-	telegacy_log("[RECV] DC %d, cons=0x%08x, len=%d, ack=%d", dcInfo ? dcInfo->dc : 0, constructor, length, acknowledgement);
 	switch (constructor) {
 	case TL_NEW_SESSION_CREATED:
 		break;
 	case TL_PONG:
 		acknowledgement = false;
 		if (needtosetuplogin) {
-			wchar_t* winver = NULL;
-			OSVERSIONINFO osvi;
-			osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFO);
-			GetVersionEx(&osvi);
-			bool server = false;
-			if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT && (osvi.dwMajorVersion > 4 || wcscmp(osvi.szCSDVersion, L"Service Pack 6") == 0)) {
-				OSVERSIONINFOEX osviex;
-				osviex.dwOSVersionInfoSize = sizeof(OSVERSIONINFOEX);
-				GetVersionEx((OSVERSIONINFO*)&osviex);
-				if (osviex.wProductType == VER_NT_SERVER) server = true;
-			}
-			if (osvi.dwMajorVersion == 3) {
-				if (osvi.dwMinorVersion == 10) winver = L"Windows NT 3.1";
-				else if (osvi.dwMinorVersion == 50) winver = L"Windows NT 3.5";
-				else if (osvi.dwMinorVersion == 51) winver = L"Windows NT 3.51";
-			} else if (osvi.dwMajorVersion == 4) {
-				if (osvi.dwPlatformId == VER_PLATFORM_WIN32_NT) {
-					if (server) winver = L"Windows NT 4.0 Server";
-					else winver = L"Windows NT 4.0";
-				} else if (osvi.dwMinorVersion == 0) winver = L"Windows 95";
-				else if (osvi.dwMinorVersion == 10) {
-					if (wcscmp(osvi.szCSDVersion, L" A ") != 0) winver = L"Windows 98 FE";
-					else winver = L"Windows 98 SE";
-				} else if (osvi.dwMinorVersion == 90) winver = L"Windows ME";
-			} else if (osvi.dwMajorVersion == 5) {
-				if (osvi.dwMinorVersion == 0) {
-					if (server) winver = L"Windows 2000 Server";
-					else winver = L"Windows 2000";
-				} else if (osvi.dwMinorVersion == 1) winver = L"Windows XP";
-				else if (osvi.dwMinorVersion == 2) winver = L"Windows Server 2003";
-			} else if (osvi.dwMajorVersion == 6) {
-				if (osvi.dwMinorVersion == 0) {
-					if (server) winver = L"Windows Server 2008";
-					else winver = L"Windows Vista";
-				} else if (osvi.dwMinorVersion == 1) {
-					if (server) winver = L"Windows Server 2008 R2";
-					else winver = L"Windows 7";
-				} else if (osvi.dwMinorVersion == 2) {
-					if (server) winver = L"Windows Server 2012 or above";
-					else winver = L"Windows 8 or above";
-				}
-			}
-			if (version == NULL) {
-				if (server) winver = L"Windows Server";
-				else winver = L"Windows";
-			}
-
 			BYTE unenc_query[320];
 			BYTE enc_query[344];
 			internal_header(unenc_query, true);
@@ -418,7 +379,6 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		response_handler(dcInfo, unenc_response + 4, false, length - 4);
 		break;
 	case TL_AUTH_AUTHORIZATION: {
-		telegacy_log("[AUTH_AUTHORIZATION] user authorization received, authorized=%d, dc=%d", dcInfo->authorized, dcInfo ? dcInfo->dc : 0);
 		if (!dcInfo->authorized) {
 			if (dcInfo == &dcInfoMain) {
 				free(phone_number_bytes);
@@ -518,7 +478,6 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		break;
 	}
 	case TL_BAD_SERVER_SALT: {
-		telegacy_log("[BAD_SERVER_SALT] received, updating server_salt and calling get_future_salt");
 		memcpy(dcInfo->server_salt, unenc_response + 20, 8);
 		get_future_salt(dcInfo);
 		acknowledgement = false;
@@ -526,7 +485,6 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 	}
 	case TL_BAD_MSG_NOTIFICATION: {
 		int error_code = read_le(unenc_response + 16, 4);
-		telegacy_log("[BAD_MSG_NOTIFICATION] code=%d", error_code);
 		wchar_t error_message[30];
 		get_lang_string("e_c", lang_str, NULL);
 		wsprintf(error_message, lang_str, error_code);
@@ -552,18 +510,10 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		break;
 	}
 	case TL_RPC_RESULT: {
-		unsigned int inner_cons = 0;
-		unsigned int req_hi = (unsigned int)read_le(unenc_response + 8, 4);
-		unsigned int req_lo = (unsigned int)read_le(unenc_response + 4, 4);
-		if (length >= 16) inner_cons = (unsigned int)read_le(unenc_response + 12, 4);
-		telegacy_log("[RPC_RESULT] req_msg_id=%08x%08x, inner_cons=0x%08x", req_hi, req_lo, inner_cons);
 		if (memcmp(last_rpcresult_msgid, unenc_response + 4, 8) == 0) break;
 		memcpy(last_rpcresult_msgid, unenc_response + 4, 8);
 		response_handler(dcInfo, unenc_response + 12, false, length - 12);
-		if (memcmp(last_rpcresult_msgid, difference_msg_id, 8) == 0 && !closed_logged_out) {
-			telegacy_log("[RPC_RESULT] difference_msg_id matched -> calling show_main()");
-			show_main();
-		}
+		if (memcmp(last_rpcresult_msgid, difference_msg_id, 8) == 0 && !closed_logged_out) show_main();
 		if (!dcInfo->dc) acknowledgement = false;
 		break;
 	}
@@ -748,8 +698,6 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		break;			 
 	}
 	case TL_FUTURE_SALTS: {
-		telegacy_log("[FUTURE_SALTS] DC %d, is_main=%d, future_salt_is_zero=%d",
-			dcInfo ? dcInfo->dc : 0, (dcInfo == &dcInfoMain), (read_le(dcInfo->future_salt, 8) == 0));
 		if (closed_logged_out) return;
 		if (dcInfo == &dcInfoMain && read_le(dcInfo->future_salt, 8) == 0) {
 			send_init_connection(dcInfo);
@@ -760,7 +708,6 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				int size = ftell(f);
 				int this_database_version;
 				bool rip = false;
-				
 				if (size == 0) rip = true;
 				else {
 					rewind(f);
@@ -789,228 +736,158 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					ModifyMenu(hMenuMute, 2, MF_BYPOSITION | MF_STRING, 40, lang_str);
 				}
 				fread(&peers_count, 4, 1, f);
-				bool rip_during_read = false;
-				if (peers_count <= 0 || peers_count > 10000) rip_during_read = true;
-				if (!rip_during_read) {
-					peers = (Peer*)malloc(peers_count*sizeof(Peer));
-					memset(peers, 0, peers_count*sizeof(Peer));
-					int new_unread_msgs_count = 0;
-					for (int i = -1; i < peers_count; i++) {
-						Peer* peer = (i == -1) ? &myself : &peers[i];
-						fread(peer->id, 1, 8, f);
-						fread(peer->access_hash, 1, 8, f);
-						int name_len = 0;
-						fread(&name_len, 4, 1, f);
-						if (name_len <= 0 || name_len > 4096) { rip_during_read = true; break; }
-						peer->name = (wchar_t*)malloc(name_len*2);
-						fread(peer->name, 2, name_len, f);
-						int handle_len = 0;
-						fread(&handle_len, 4, 1, f);
-						if (handle_len < 0 || handle_len > 4096) { rip_during_read = true; break; }
-						if (handle_len) {
-							peer->handle = (wchar_t*)malloc(handle_len*2);
-							fread(peer->handle, 2, handle_len, f);
-						} else peer->handle = NULL;
-						fread(&peer->online, 4, 1, f);
-						fread(peer->photo, 1, 8, f);
-						fread(&peer->photo_dc, 4, 1, f);
-						fread(&peer->last_read_out, 4, 1, f);
-						fread(&peer->unread_msgs_count, 4, 1, f);
-						fread(&peer->mute_until, 4, 1, f);
-						fread(&peer->perm, sizeof(Permissions), 1, f);
-						fread(&peer->amadmin, 1, 1, f);
-						fread(&peer->full, 1, 1, f);
-						fread(&peer->type, 1, 1, f);
-						fread(&peer->is_forum, 1, 1, f);
-						if (peer->type == 2) {
-							peer->is_broadcast = !peer->is_forum;
-						} else {
-							peer->is_broadcast = false;
+				peers = (Peer*)calloc(peers_count, sizeof(Peer));
+				int new_unread_msgs_count = 0;
+				for (int i = -1; i < peers_count; i++) {
+					Peer* peer = (i == -1) ? &myself : &peers[i];
+					fread(peer->id, 1, 8, f);
+					fread(peer->access_hash, 1, 8, f);
+					int name_len;
+					fread(&name_len, 4, 1, f);
+					peer->name = (wchar_t*)malloc(name_len * 2);
+					fread(peer->name, 2, name_len, f);
+					int handle_len;
+					fread(&handle_len, 4, 1, f);
+					if (handle_len) {
+						peer->handle = (wchar_t*)malloc(handle_len * 2);
+						fread(peer->handle, 2, handle_len, f);
+					} else peer->handle = NULL;
+					fread(&peer->online, 4, 1, f);
+					fread(peer->photo, 1, 8, f);
+					fread(&peer->photo_dc, 4, 1, f);
+					fread(&peer->last_read_out, 4, 1, f);
+					fread(&peer->unread_msgs_count, 4, 1, f);
+					fread(&peer->mute_until, 4, 1, f);
+					fread(&peer->perm, sizeof(Permissions), 1, f);
+					fread(&peer->amadmin, 1, 1, f);
+					fread(&peer->full, 1, 1, f);
+					fread(&peer->type, 1, 1, f);
+					fread(&peer->is_forum, 1, 1, f);
+					peer->is_broadcast = (peer->type == 2 && !peer->is_forum);
+					if (peer->type != 0) {
+						fread(&peer->name_set_time, 4, 1, f);
+						fread(&peer->pfp_set_time, 4, 1, f);
+					}
+					peer->chat_users = NULL;
+					peer->reaction_list = &reaction_list;
+					peer->status_updated = false;
+					peer->notifications_muted = false;
+					peer->topics = peer->is_forum ? new std::vector<ForumTopic>() : NULL;
+					peer->active_topic_id = 0;
+					if (peer->full) {
+						int about_len;
+						fread(&about_len, 4, 1, f);
+						if (about_len) {
+							peer->about = (wchar_t*)malloc(about_len * 2);
+							fread(peer->about, 2, about_len, f);
+						} else peer->about = NULL;
+						if (peer->type == 0) fread(peer->birthday, 1, 4, f);
+						fread(&peer->theme_id, 1, 8, f);
+						fread(&peer->theme_set_time, 4, 1, f);
+						if (peer->type == 1) {
+							int chat_users_count;
+							fread(&chat_users_count, 4, 1, f);
+							peer->chat_users = new std::vector<Peer>();
+							for (int j = 0; j < chat_users_count; j++) {
+								Peer peer_participant;
+								memset(&peer_participant, 0, sizeof(Peer));
+								fread(peer_participant.id, 1, 8, f);
+								fread(peer_participant.access_hash, 1, 8, f);
+								int u_name_len;
+								fread(&u_name_len, 4, 1, f);
+								peer_participant.name = (wchar_t*)malloc(u_name_len * 2);
+								fread(peer_participant.name, 2, u_name_len, f);
+								peer->chat_users->push_back(peer_participant);
+							}
 						}
 						if (peer->type != 0) {
-							fread(&peer->name_set_time, 4, 1, f);
-							fread(&peer->pfp_set_time, 4, 1, f);
-						}
-						peer->chat_users = NULL;
-						peer->reaction_list = &reaction_list;
-						peer->status_updated = false;
-						peer->notifications_muted = false;
-						peer->topics = NULL;
-						peer->active_topic_id = 0;
-						if (peer->is_forum) peer->topics = new std::vector<ForumTopic>();
-						if (peer->full) {
-							int about_len = 0;
-							fread(&about_len, 4, 1, f);
-							if (about_len < 0 || about_len > 16384) { rip_during_read = true; break; }
-							if (about_len) {
-								peer->about = (wchar_t*)malloc(about_len*2);
-								fread(peer->about, 2, about_len, f);
-							} else peer->about = NULL;
-							if (peer->type == 0) fread(peer->birthday, 1, 4, f);
-							fread(&peer->theme_id, 1, 8, f);
-							fread(&peer->theme_set_time, 4, 1, f);
-							if (peer->type == 1) {
-								int chat_users_count = 0;
-								fread(&chat_users_count, 4, 1, f);
-								if (chat_users_count < 0 || chat_users_count > 50000) { rip_during_read = true; break; }
-								peer->chat_users = new std::vector<Peer>();
-								for (int j = 0; j < chat_users_count; j++) {
-									Peer peer_participant;
-									memset(&peer_participant, 0, sizeof(Peer));
-									fread(peer_participant.id, 1, 8, f);
-									fread(peer_participant.access_hash, 1, 8, f);
-									int u_name_len = 0;
-									fread(&u_name_len, 4, 1, f);
-									if (u_name_len <= 0 || u_name_len > 4096) { rip_during_read = true; break; }
-									peer_participant.name = (wchar_t*)malloc(u_name_len*2);
-									fread(peer_participant.name, 2, u_name_len, f);
-									peer_participant.handle = NULL;
-									peer->chat_users->push_back(peer_participant);
-								}
-								if (rip_during_read) break;
-							}
-							if (peer->type != 0) {
-								int reaction_count = 0, reaction_len = 0;
-								fread(&reaction_count, 4, 1, f);
-								if (reaction_count == 0) peer->reaction_list = NULL;
-								else if (reaction_count == 0xFFFFFFFF) peer->reaction_list = &reaction_list;
-								else if (reaction_count > 0 && reaction_count <= 1000) {
-									peer->reaction_list = new std::vector<wchar_t*>(reaction_count);
-									for (int j = 0; j < reaction_count; j++) {
-										fread(&reaction_len, 4, 1, f);
-										if (reaction_len <= 0 || reaction_len > 256) {
-											peer->reaction_list->at(j) = NULL;
-											rip_during_read = true;
-											break;
-										}
-										wchar_t* reaction = (wchar_t*)malloc(reaction_len * 2);
-										fread(reaction, 2, reaction_len, f);
-										peer->reaction_list->at(j) = reaction;
-									}
-									if (rip_during_read) break;
-								} else {
-									peer->reaction_list = &reaction_list;
-									rip_during_read = true;
-									break;
-								}
-							}
-							if (peer->type == 2) {
-								fread(&peer->chat_users, 4, 1, f);
-								peer->chat_users = NULL;
-							}
-						}
-						if (peer->type == 2) {
-							fread(&peer->channel_pts, 4, 1, f);
-							memset(peer->channel_msg_id, 0, 8);
-						}
-						if (peer->mute_until && peer->mute_until != 2147483647) {
-							if (peer->mute_until - current_time() <= 0) peer->mute_until = 0;
+							int reaction_count, reaction_len;
+							fread(&reaction_count, 4, 1, f);
+							if (reaction_count == 0) peer->reaction_list = NULL;
+							else if (reaction_count == 0xFFFFFFFF) peer->reaction_list = &reaction_list;
 							else {
-								UnmuteTimer ut;
-								memcpy((BYTE*)&ut.peer_id, peer->id, 8);
-								ut.timer_id = 50 + unmuteTimers.size();
-								unmuteTimers.push_back(ut);
-								SetTimer(hMain, ut.timer_id, (peer->mute_until - current_time()) * 1000, NULL);
-							}
-						}
-						if (peer->unread_msgs_count && !is_peer_muted(peer))
-							new_unread_msgs_count += peer->unread_msgs_count;
-						peer->last_recv = 0;
-						peer->last_read_in = 0;
-					}
-					if (!rip_during_read) {
-						if (new_unread_msgs_count) update_total_unread_msgs_count(new_unread_msgs_count);
-						fread(&folders_count, 4, 1, f);
-						if (folders_count <= 0 || folders_count > 100) rip_during_read = true;
-						else {
-							folders = (ChatsFolder*)malloc(folders_count*sizeof(ChatsFolder));
-							memset(folders, 0, folders_count*sizeof(ChatsFolder));
-							for (i = 0; i < folders_count; i++) {
-								fread(folders[i].id, 1, 4, f);
-								fread(&folders[i].count, 4, 1, f);
-								fread(&folders[i].pinned_count, 4, 1, f);
-								if (folders[i].count < 0 || folders[i].count > 10000) { rip_during_read = true; break; }
-								folders[i].peers = (int*)malloc(folders[i].count * 4);
-								fread(folders[i].peers, 4, folders[i].count, f);
-								for (int k = 0; k < folders[i].count; k++) {
-									if (folders[i].peers[k] < 0 || folders[i].peers[k] >= peers_count) {
-										rip_during_read = true;
-										break;
-									}
+								peer->reaction_list = new std::vector<wchar_t*>(reaction_count);
+								for (int j = 0; j < reaction_count; j++) {
+									fread(&reaction_len, 4, 1, f);
+									wchar_t* reaction = (wchar_t*)malloc(reaction_len * 2);
+									fread(reaction, 2, reaction_len, f);
+									peer->reaction_list->at(j) = reaction;
 								}
-								if (rip_during_read) break;
-								int name_len = 0;
-								fread(&name_len, 4, 1, f);
-								if (name_len <= 0 || name_len > 1024) { rip_during_read = true; break; }
-								if (i == 0) {
-									get_lang_string("all", lang_str, NULL);
-									folders[i].name = _wcsdup(lang_str);
-									fseek(f, name_len * 2, SEEK_CUR);
-								} else {
-									folders[i].name = (wchar_t*)malloc(name_len*2);
-									fread(folders[i].name, 2, name_len, f);
-								}
-								SendMessage(hComboBoxFolders, CB_ADDSTRING, 0, (LPARAM)folders[i].name);
-								SendMessage(hComboBoxFolders, CB_SETITEMDATA, i, (LPARAM)&folders[i]);
 							}
 						}
+						if (peer->type == 2) fread(&peer->chat_users, 4, 1, f);
 					}
-					if (!rip_during_read) {
-						fread(&reaction_hash, 4, 1, f);
-						int reactions_count = 0, reaction_len = 0;
-						fread(&reactions_count, 4, 1, f);
-						if (reactions_count < 0 || reactions_count > 1000) rip_during_read = true;
+					if (peer->type == 2) {
+						fread(&peer->channel_pts, 4, 1, f);
+						memset(peer->channel_msg_id, 0, 8);
+					}
+					if (peer->mute_until && peer->mute_until != TL_MUTE_FOREVER) {
+						if (peer->mute_until - current_time() <= 0) peer->mute_until = 0;
 						else {
-							for (i = 0; i < reactions_count; i++) {
-								fread(&reaction_len, 4, 1, f);
-								if (reaction_len <= 0 || reaction_len > 256) { rip_during_read = true; break; }
-								wchar_t* reaction = (wchar_t*)malloc(reaction_len * 2);
-								fread(reaction, 2, reaction_len, f);
-								reaction_list.push_back(reaction);
-							}
+							UnmuteTimer ut;
+							memcpy((BYTE*)&ut.peer_id, peer->id, 8);
+							ut.timer_id = 50 + unmuteTimers.size();
+							unmuteTimers.push_back(ut);
+							SetTimer(hMain, ut.timer_id, (peer->mute_until - current_time()) * 1000, NULL);
 						}
 					}
-					if (!rip_during_read) {
-						fread(&theme_hash, 8, 1, f);
-						int themes_count = 0, theme_len = 0;
-						fread(&themes_count, 4, 1, f);
-						if (themes_count < 0 || themes_count > 100) rip_during_read = true;
-						else {
-							for (i = 0; i < themes_count; i++) {
-								Theme theme;
-								fread(theme.id, 1, 8, f);
-								fread(&theme.color, 4, 1, f);
-								fread(&theme_len, 4, 1, f);
-								if (theme_len <= 0 || theme_len > 65536) { rip_during_read = true; break; }
-								theme.emoji_id = (BYTE*)malloc(theme_len);
-								fread(theme.emoji_id, 1, theme_len, f);
-								themes.push_back(theme);
-							}
-						}
-					}
+					if (peer->unread_msgs_count && !is_peer_muted(peer))
+						new_unread_msgs_count += peer->unread_msgs_count;
+					peer->last_recv = 0;
+					peer->last_read_in = 0;
 				}
-				if (rip_during_read) {
-					fclose(f);
-					f = NULL;
-					DeleteFile(get_path(appdata_path, L"database.dat"));
-					if (peers) { free(peers); peers = NULL; }
-					peers_count = 0;
-				} else {
-					fclose(f);
-					register_themes();
-					SendMessage(hComboBoxFolders, CB_SETCURSEL, 0, 0);
-					current_folder = &folders[0];
-					for (int i = 0; i < peers_count; i++) {
-						wchar_t* pname = peers[folders[0].peers[i]].name;
-						SendMessage(hComboBoxChats, CB_ADDSTRING, 0, (LPARAM)(pname ? pname : L""));
-						SendMessage(hComboBoxChats, CB_SETITEMDATA, i, (LPARAM)&peers[folders[0].peers[i]]);
+				if (new_unread_msgs_count) update_total_unread_msgs_count(new_unread_msgs_count);
+				fread(&folders_count, 4, 1, f);
+				folders = (ChatsFolder*)calloc(folders_count, sizeof(ChatsFolder));
+				for (i = 0; i < folders_count; i++) {
+					fread(folders[i].id, 1, 4, f);
+					fread(&folders[i].count, 4, 1, f);
+					fread(&folders[i].pinned_count, 4, 1, f);
+					folders[i].peers = (int*)malloc(folders[i].count * 4);
+					fread(folders[i].peers, 4, folders[i].count, f);
+					int name_len;
+					fread(&name_len, 4, 1, f);
+					if (i == 0) {
+						get_lang_string("all", lang_str, NULL);
+						folders[i].name = _wcsdup(lang_str);
+						fseek(f, name_len * 2, SEEK_CUR);
+					} else {
+						folders[i].name = (wchar_t*)malloc(name_len * 2);
+						fread(folders[i].name, 2, name_len, f);
 					}
-					if (folders[0].count > 0) {
-						SendMessage(hComboBoxChats, CB_SETCURSEL, 0, 0);
-						SendMessage(hMain, WM_COMMAND, MAKEWPARAM(3, CBN_SELCHANGE), (LPARAM)hComboBoxChats);
-					}
+					SendMessage(hComboBoxFolders, CB_ADDSTRING, 0, (LPARAM)folders[i].name);
+					SendMessage(hComboBoxFolders, CB_SETITEMDATA, i, (LPARAM)&folders[i]);
 				}
-
+				fread(&reaction_hash, 4, 1, f);
+				int reactions_count, reaction_len;
+				fread(&reactions_count, 4, 1, f);
+				for (i = 0; i < reactions_count; i++) {
+					fread(&reaction_len, 4, 1, f);
+					wchar_t* reaction = (wchar_t*)malloc(reaction_len * 2);
+					fread(reaction, 2, reaction_len, f);
+					reaction_list.push_back(reaction);
+				}
+				fread(&theme_hash, 8, 1, f);
+				int themes_count, theme_len;
+				fread(&themes_count, 4, 1, f);
+				for (i = 0; i < themes_count; i++) {
+					Theme theme;
+					fread(theme.id, 1, 8, f);
+					fread(&theme.color, 4, 1, f);
+					fread(&theme_len, 4, 1, f);
+					theme.emoji_id = (BYTE*)malloc(theme_len);
+					fread(theme.emoji_id, 1, theme_len, f);
+					themes.push_back(theme);
+				}
+				fclose(f);
+				register_themes();
+				SendMessage(hComboBoxFolders, CB_SETCURSEL, 0, 0);
+				current_folder = &folders[0];
+				for (i = 0; i < peers_count; i++) {
+					wchar_t* pname = peers[folders[0].peers[i]].name;
+					SendMessage(hComboBoxChats, CB_ADDSTRING, 0, (LPARAM)(pname ? pname : L""));
+					SendMessage(hComboBoxChats, CB_SETITEMDATA, i, (LPARAM)&peers[folders[0].peers[i]]);
+				}
 				get_myself();
 
 				// updates.getDifference
@@ -1328,58 +1205,47 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		break;
 	case TL_MESSAGES_DIALOGS_SLICE:
 		total_peers_count = read_le(unenc_response + 4, 4);
-		telegacy_log("[MESSAGES_DIALOGS_SLICE] total_peers_count=%d", total_peers_count);
 		write_le(unenc_response + 4, TL_MESSAGES_DIALOGS, 4);
-		response_handler(dcInfo, unenc_response + 4, false, length-4);
+		response_handler(dcInfo, unenc_response + 4, false, length - 4);
 		break;
 	case TL_MESSAGES_DIALOGS_NOT_MODIFIED:
-		telegacy_log("[MESSAGES_DIALOGS_NOT_MODIFIED]");
 		break;
 	case TL_MESSAGES_DIALOGS: {
-		int num_dialogs = read_le(unenc_response + 8, 4);
-		telegacy_log("[MESSAGES_DIALOGS] dialogs_count=%d, current_peers=%d, total_peers=%d",
-			num_dialogs, peers_count, total_peers_count);
 		if (!read_le(dcInfo->future_salt, 8)) break;
 		if (!read_le(unenc_response + 8, 4)) {
 			get_folders();
 			break;
 		}
 		BYTE message_cons[12], user_cons[8], group_cons[12], channel_cons[8];
-		write_le(message_cons, TL_MESSAGE, 4);             // message (Layer 225)
-		write_le(message_cons + 4, TL_MESSAGE_SERVICE, 4); // messageService (Layer 225)
-		write_le(message_cons + 8, TL_MESSAGE_EMPTY, 4);   // messageEmpty
+		write_le(message_cons, TL_MESSAGE, 4);
+		write_le(message_cons + 4, TL_MESSAGE_SERVICE, 4);
+		write_le(message_cons + 8, TL_MESSAGE_EMPTY, 4);
 
-		write_le(user_cons, TL_USER, 4);                   // user (Layer 225)
-		write_le(user_cons + 4, TL_USER_EMPTY, 4);         // userEmpty
+		write_le(user_cons, TL_USER, 4);
+		write_le(user_cons + 4, TL_USER_EMPTY, 4);
 
-		write_le(group_cons, TL_CHAT, 4);                  // chat
-		write_le(group_cons + 4, TL_CHAT_EMPTY, 4);        // chatEmpty
-		write_le(group_cons + 8, TL_CHAT_FORBIDDEN, 4);    // chatForbidden
+		write_le(group_cons, TL_CHAT, 4);
+		write_le(group_cons + 4, TL_CHAT_EMPTY, 4);
+		write_le(group_cons + 8, TL_CHAT_FORBIDDEN, 4);
 
-		write_le(channel_cons, TL_CHANNEL, 4);             // channel (Layer 225)
-		write_le(channel_cons + 4, TL_CHANNEL_FORBIDDEN, 4);// channelForbidden
-		int offset = 0, offset_msg = 0, offset_user = 0, offset_group = 0, offset_channel = 0;
-		int scan = 0, msg_count_in_vec = 0;
+		write_le(channel_cons, TL_CHANNEL, 4);
+		write_le(channel_cons + 4, TL_CHANNEL_FORBIDDEN, 4);
+		int offset = 0, offset_msg = -1, offset_user = 0, offset_group = 0, offset_channel = 0;
+		int msg_count_in_vec = 0;
 
-		offset_msg = -1;
-		for (scan = 4; scan + 12 <= length; scan += 4) {
+		for (int scan = 4; scan + 12 <= length; scan += 4) {
 			if (read_le(unenc_response + scan, 4) == TL_VECTOR) {
 				int cnt = read_le(unenc_response + scan + 4, 4);
 				int first_cons = read_le(unenc_response + scan + 8, 4);
-				if (cnt > 0 && cnt <= 500) {
-					if (first_cons == TL_MESSAGE || first_cons == TL_MESSAGE_SERVICE || first_cons == TL_MESSAGE_EMPTY) {
-						offset_msg = scan + 8;
-						msg_count_in_vec = cnt;
-						telegacy_log("[DLG_PARSE] matched Vector<Message> at scan=%d: count=%d, first_cons=0x%08x", scan, cnt, first_cons);
-						break;
-					}
+				if (cnt > 0 && cnt <= 500 && is_message_constructor(first_cons)) {
+					offset_msg = scan + 8;
+					msg_count_in_vec = cnt;
+					break;
 				}
 			}
 		}
 
-		telegacy_log("[DLG_PARSE] offset_msg=%d, msg_count_in_vec=%d, length=%d", offset_msg, msg_count_in_vec, length);
 		if (offset_msg < 0 || msg_count_in_vec <= 0 || msg_count_in_vec > 500) {
-			telegacy_log("[DLG_ERROR] Vector<Message> not found or invalid count, calling get_folders()");
 			get_folders();
 			break;
 		}
@@ -1421,7 +1287,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			int cons_msg = read_le(unenc_response + offset_msg - 4, 4);
 			int flags_msg = read_le(unenc_response + offset_msg, 4);
 			int flags2_msg = 0;
-			bool is_service = is_message_service_constructor(cons_msg);
+			bool is_service = (cons_msg == TL_MESSAGE_SERVICE);
 			bool is_empty = (cons_msg == TL_MESSAGE_EMPTY);
 			if (is_empty) {
 				offset_msg += 8;
@@ -1555,8 +1421,6 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			if (peers[i].unread_msgs_count && !is_peer_muted(&peers[i])) update_total_unread_msgs_count(peers[i].unread_msgs_count);
 		}
 		if (pinned_peers_ids) free(pinned_peers_ids);
-		telegacy_log("[DLG_PARSE] sorting peers: old=%d, new=%d, total=%d, pinned=%d, old_pinned=%d",
-			peers_count_old, peers_count, total_peers_count, folders[0].pinned_count, old_pinned_count);
 		int diff = 0;
 		for (i = peers_count_old; i < peers_count; i++) {
 			bool found = false;
@@ -1571,17 +1435,12 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			int target_idx = i - diff + folders[0].pinned_count - old_pinned_count;
 			if (target_idx >= total_peers_count) {
 				int new_total = target_idx + 50;
-				telegacy_log("[DLG_PARSE] reallocating peers and folders[0].peers: %d -> %d", total_peers_count, new_total);
 				peers = (Peer*)realloc(peers, sizeof(Peer) * new_total);
 				memset(peers + total_peers_count, 0, sizeof(Peer) * (new_total - total_peers_count));
 				folders[0].peers = (int*)realloc(folders[0].peers, sizeof(int) * new_total);
 				total_peers_count = new_total;
 			}
-			if (target_idx >= 0 && target_idx < total_peers_count) {
-				folders[0].peers[target_idx] = i;
-			} else {
-				telegacy_log("[DLG_ERROR] invalid target_idx=%d", target_idx);
-			}
+			if (target_idx >= 0 && target_idx < total_peers_count) folders[0].peers[target_idx] = i;
 		}	
 		for (i = peers_count_old; i < peers_count; i++) {
 			int p_idx = folders[0].peers[i];
@@ -1596,9 +1455,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 	}
 	case TL_MESSAGES_DIALOG_FILTERS: {
 		folders_count = read_le(unenc_response + 12, 4);
-		telegacy_log("[MESSAGES_DIALOG_FILTERS] folders_count=%d, peers_count=%d", folders_count, peers_count);
 		if (peers_count == 0) {
-			telegacy_log("[MESSAGES_DIALOG_FILTERS] peers_count is 0, initializing empty 'All chats' and showing main");
 			if (!peers) {
 				total_peers_count = 0;
 				folders = (ChatsFolder*)malloc(sizeof(ChatsFolder));
@@ -1618,15 +1475,18 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		if (folders_count > 1) {
 			folders = (ChatsFolder*)realloc(folders, sizeof(ChatsFolder)*folders_count);
+			memset(folders + 1, 0, sizeof(ChatsFolder)*(folders_count - 1));
 			SendMessage(hComboBoxFolders, CB_SETITEMDATA, 0, (LPARAM)&folders[0]);
 			current_folder = &folders[0];
 			BYTE folder_cons[4];
 			write_le(folder_cons, TL_DIALOG_FILTER, 4);
+			int parsed_folders = 1;
 			int first_f = array_find(unenc_response + 16, folder_cons, 4, 1, length - 16);
 			if (first_f >= 0) {
 				int offset = 16 + first_f + 4;
 				for (int i = 1; i < folders_count; i++) {
-					offset += folder_handler(unenc_response + offset, &folders[i], i, false);
+					offset += folder_handler(unenc_response + offset, &folders[parsed_folders], parsed_folders, false);
+					parsed_folders++;
 					if (i != folders_count-1) {
 						int next_f = array_find(unenc_response + offset, folder_cons, 4, 1, length - offset);
 						if (next_f < 0) break;
@@ -1634,6 +1494,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					}
 				}
 			}
+			folders_count = parsed_folders;
 		}
 		show_main();
 		break;
@@ -1711,19 +1572,18 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				if (flags & (1 << 11)) offset += 4;
 				if (flags & (1 << 14)) offset += 4;
 				if (flags & (1 << 15)) {
-					unsigned int theme_cons = read_le(unenc_response + offset, 4);
-					if (theme_cons == TL_CHAT_THEME) {
-						offset += 4;
+					memset(peer->theme_id, 0, 8);
+					if (read_le(unenc_response + offset, 4) == TL_CHAT_THEME) {
+						BYTE* emoji = unenc_response + offset + 4;
+						int emoji_len = tlstr_len(emoji, true);
 						for (int j = 0; j < (int)themes.size(); j++) {
-							if (memcmp(themes[j].emoji_id, unenc_response + offset, tlstr_len(unenc_response + offset, true)) == 0) {
+							if (themes[j].emoji_id && tlstr_len(themes[j].emoji_id, true) == emoji_len && memcmp(themes[j].emoji_id, emoji, emoji_len) == 0) {
 								memcpy(peer->theme_id, themes[j].id, 8);
 								break;
 							}
 						}
-						offset += tlstr_len(unenc_response + offset, true);
-					} else {
-						memset(peer->theme_id, 0, 8);
 					}
+					offset += chattheme_offset(unenc_response + offset);
 				} else memset(peer->theme_id, 0, 8);
 				peer->theme_set_time = current_time();
 				if (flags & (1 << 16)) offset += tlstr_len(unenc_response + offset, true);
@@ -1956,7 +1816,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 
 		int count = read_le(unenc_response + offset_msg - 4, 4);
-		BYTE* first_msg_peer = (count > 0 && offset_msg + 16 <= length) ? get_message_peer_id(unenc_response + offset_msg) : NULL;
+		BYTE* first_msg_peer = NULL;
+		if (count > 0 && offset_msg + 16 <= length) get_peerid_from_msg(unenc_response + offset_msg, &first_msg_peer, NULL);
 		bool neworrep = false;
 		if (count == 1) {
 			int id = get_msg_id_from_raw(unenc_response + offset_msg);
@@ -2073,127 +1934,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			}
 			root_topic_msg_len = 0;
 		}
-		int flags_msgs = 0;
-		if (constructor != TL_MESSAGES_MESSAGES) flags_msgs = read_le(unenc_response + 4, 4);
-		if ((constructor == TL_MESSAGES_CHANNEL_MESSAGES || constructor == TL_MESSAGES_MESSAGES_SLICE || constructor == TL_MESSAGES_MESSAGES) && offset_msg + 8 <= length && read_le(unenc_response + offset_msg, 4) == TL_VECTOR) {
-			int topics_count = read_le(unenc_response + offset_msg + 4, 4);
-			offset_msg += 8;
-			if (topics_count > 0 && current_peer) {
-				current_peer->is_forum = true;
-				if (!current_peer->topics) current_peer->topics = new std::vector<ForumTopic>();
-			}
-			for (int t = 0; t < topics_count; t++) {
-				if (offset_msg >= length - 4) break;
-				ForumTopic ft;
-				memset(&ft, 0, sizeof(ForumTopic));
-				int step = forumtopic_offset(unenc_response + offset_msg, current_peer ? &ft : NULL);
-				if (step <= 0 || offset_msg + step > length) break;
-				offset_msg += step;
-				if (current_peer && current_peer->is_forum && current_peer->topics && ft.id > 0) {
-					bool exists = false;
-					for (size_t k = 0; k < current_peer->topics->size(); k++) {
-						if (current_peer->topics->at(k).id == ft.id) {
-							exists = true;
-							ForumTopic* cur_t = &current_peer->topics->at(k);
-							if (ft.title) {
-								if (cur_t->title) free(cur_t->title);
-								cur_t->title = ft.title;
-							}
-							cur_t->closed = ft.closed;
-							cur_t->pinned = ft.pinned;
-							cur_t->hidden = ft.hidden;
-							cur_t->title_missing = ft.title_missing;
-							cur_t->icon_color = ft.icon_color;
-							cur_t->icon_emoji_id = ft.icon_emoji_id;
-							cur_t->top_message = ft.top_message;
-							if (ft.read_inbox_max_id > cur_t->read_inbox_max_id) {
-								cur_t->read_inbox_max_id = ft.read_inbox_max_id;
-							}
-							if (ft.top_message > 0 && cur_t->read_inbox_max_id >= ft.top_message) {
-								cur_t->unread_count = 0;
-							} else if (cur_t->read_inbox_max_id > ft.read_inbox_max_id) {
-								// Local read is ahead of server read response
-							} else {
-								cur_t->unread_count = ft.unread_count;
-							}
-							cur_t->unread_mentions_count = ft.unread_mentions_count;
-							cur_t->unread_reactions_count = ft.unread_reactions_count;
-							break;
-						}
-					}
-					if (!exists && (ft.id == 1 || ft.title_missing || (ft.title && _wcsicmp(ft.title, L"General") == 0))) {
-						for (size_t k2 = 0; k2 < current_peer->topics->size(); k2++) {
-							if (current_peer->topics->at(k2).id == 1 || current_peer->topics->at(k2).title_missing || (current_peer->topics->at(k2).title && _wcsicmp(current_peer->topics->at(k2).title, L"General") == 0)) {
-								exists = true;
-								ForumTopic* cur_t = &current_peer->topics->at(k2);
-								if (ft.title) {
-									if (cur_t->title) free(cur_t->title);
-									cur_t->title = ft.title;
-								}
-								cur_t->closed = ft.closed;
-								cur_t->pinned = ft.pinned;
-								cur_t->hidden = ft.hidden;
-								cur_t->title_missing = ft.title_missing;
-								cur_t->icon_color = ft.icon_color;
-								cur_t->icon_emoji_id = ft.icon_emoji_id;
-								cur_t->top_message = ft.top_message;
-								if (ft.read_inbox_max_id > cur_t->read_inbox_max_id) {
-									cur_t->read_inbox_max_id = ft.read_inbox_max_id;
-								}
-								if (ft.top_message > 0 && cur_t->read_inbox_max_id >= ft.top_message) {
-									cur_t->unread_count = 0;
-								} else if (cur_t->read_inbox_max_id > ft.read_inbox_max_id) {
-									// Local read is ahead of server read response
-								} else {
-									cur_t->unread_count = ft.unread_count;
-								}
-								cur_t->unread_mentions_count = ft.unread_mentions_count;
-								cur_t->unread_reactions_count = ft.unread_reactions_count;
-								break;
-							}
-						}
-					}
-					if (!exists) {
-						if (ft.top_message > 0 && ft.read_inbox_max_id >= ft.top_message) {
-							ft.unread_count = 0;
-						}
-						current_peer->topics->push_back(ft);
-					}
-					}
-				}
-			get_unknown_custom_emojis();
-			if (current_peer && current_peer->is_forum && current_peer->topics && current_peer->topics->size() > 0) {
-				bool has_gen = false;
-				for (size_t g = 0; g < current_peer->topics->size(); g++) {
-					if (current_peer->topics->at(g).id == 1 || current_peer->topics->at(g).title_missing || (current_peer->topics->at(g).title && _wcsicmp(current_peer->topics->at(g).title, L"General") == 0)) {
-						has_gen = true;
-						break;
-					}
-				}
-				if (!has_gen) {
-					ForumTopic ft;
-					memset(&ft, 0, sizeof(ForumTopic));
-					ft.id = 1;
-					ft.title = _wcsdup(L"General");
-					current_peer->topics->insert(current_peer->topics->begin(), ft);
-				}
-				if (!IsWindowVisible(hComboBoxTopics)) {
-					SendMessage(hComboBoxTopics, CB_RESETCONTENT, 0, 0);
-					for (size_t t2 = 0; t2 < current_peer->topics->size(); t2++) {
-						ForumTopic* ft_ptr = &current_peer->topics->at(t2);
-						SendMessage(hComboBoxTopics, CB_ADDSTRING, 0, (LPARAM)get_topic_title(ft_ptr));
-						SendMessage(hComboBoxTopics, CB_SETITEMDATA, t2, (LPARAM)ft_ptr->id);
-					}
-					SendMessage(hComboBoxTopics, CB_SETCURSEL, 0, 0);
-					if (current_peer->active_topic_id == 0) {
-						current_peer->active_topic_id = current_peer->topics->at(0).id;
-					}
-					ShowWindow(hComboBoxTopics, SW_SHOW);
-					SendMessage(hMain, WM_SIZE, 0, MAKELPARAM(width, height));
-				} else {
-					InvalidateRect(hComboBoxTopics, NULL, TRUE);
-				}
-			}
+		if (offset_msg + 8 <= length && read_le(unenc_response + offset_msg, 4) == TL_VECTOR) {
+			offset_msg += upsert_forum_topics(current_peer, unenc_response + offset_msg, length - offset_msg, false);
 		}
 		int reply_check = count;
 		while (reply_check > 0 && reply_check < (int)messages.size() && messages[reply_check-1].end_char == messages[reply_check-1].end_footer) reply_check++;
@@ -2283,147 +2025,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		else if (SendMessage(chat, EM_GETFIRSTVISIBLELINE, 0, 0) == 0) get_history();
 		break;
 	}
-	case TL_MESSAGES_FORUM_TOPICS: {
-		int flags = read_le(unenc_response + 4, 4);
-		int count = read_le(unenc_response + 8, 4);
-		int offset_topics = 12;
-		if (read_le(unenc_response + offset_topics, 4) == TL_VECTOR) {
-			int topics_count = read_le(unenc_response + offset_topics + 4, 4);
-			offset_topics += 8;
-			if (current_peer) {
-				current_peer->is_forum = true;
-				if (!current_peer->topics) current_peer->topics = new std::vector<ForumTopic>();
-				SendMessage(hComboBoxTopics, CB_RESETCONTENT, 0, 0);
-				for (int t = 0; t < topics_count; t++) {
-					if (offset_topics >= length - 4) break;
-					ForumTopic ft;
-					memset(&ft, 0, sizeof(ForumTopic));
-					int step = forumtopic_offset(unenc_response + offset_topics, &ft);
-					if (step <= 0 || offset_topics + step > length) break;
-					offset_topics += step;
-					if (ft.id > 0) {
-						bool exists = false;
-						for (size_t k = 0; k < current_peer->topics->size(); k++) {
-							if (current_peer->topics->at(k).id == ft.id) {
-								exists = true;
-								ForumTopic* cur_t = &current_peer->topics->at(k);
-								if (ft.title) {
-									if (cur_t->title) free(cur_t->title);
-									cur_t->title = ft.title;
-								}
-								cur_t->closed = ft.closed;
-								cur_t->pinned = ft.pinned;
-								cur_t->hidden = ft.hidden;
-								cur_t->title_missing = ft.title_missing;
-								cur_t->icon_color = ft.icon_color;
-								cur_t->icon_emoji_id = ft.icon_emoji_id;
-								cur_t->top_message = ft.top_message;
-								if (ft.read_inbox_max_id > cur_t->read_inbox_max_id) {
-									cur_t->read_inbox_max_id = ft.read_inbox_max_id;
-								}
-								if (ft.top_message > 0 && cur_t->read_inbox_max_id >= ft.top_message) {
-									cur_t->unread_count = 0;
-								} else if (cur_t->read_inbox_max_id > ft.read_inbox_max_id) { // local read
-								} else {
-									cur_t->unread_count = ft.unread_count;
-								}
-								cur_t->unread_mentions_count = ft.unread_mentions_count;
-								cur_t->unread_reactions_count = ft.unread_reactions_count;
-								break;
-							}
-						}
-						if (!exists && (ft.id == 1 || ft.title_missing || (ft.title && _wcsicmp(ft.title, L"General") == 0))) {
-							for (size_t k2 = 0; k2 < current_peer->topics->size(); k2++) {
-								if (current_peer->topics->at(k2).id == 1 || current_peer->topics->at(k2).title_missing || (current_peer->topics->at(k2).title && _wcsicmp(current_peer->topics->at(k2).title, L"General") == 0)) {
-									exists = true;
-									ForumTopic* cur_t = &current_peer->topics->at(k2);
-									if (ft.title) {
-										if (cur_t->title) free(cur_t->title);
-										cur_t->title = ft.title;
-									}
-									cur_t->closed = ft.closed;
-									cur_t->pinned = ft.pinned;
-									cur_t->hidden = ft.hidden;
-									cur_t->title_missing = ft.title_missing;
-									cur_t->icon_color = ft.icon_color;
-									cur_t->icon_emoji_id = ft.icon_emoji_id;
-									cur_t->top_message = ft.top_message;
-									if (ft.read_inbox_max_id > cur_t->read_inbox_max_id) {
-										cur_t->read_inbox_max_id = ft.read_inbox_max_id;
-									}
-									if (ft.top_message > 0 && cur_t->read_inbox_max_id >= ft.top_message) {
-										cur_t->unread_count = 0;
-									} else if (cur_t->read_inbox_max_id > ft.read_inbox_max_id) {
-										// Local read is ahead of server read response
-									} else {
-										cur_t->unread_count = ft.unread_count;
-									}
-									cur_t->unread_mentions_count = ft.unread_mentions_count;
-									cur_t->unread_reactions_count = ft.unread_reactions_count;
-									break;
-								}
-							}
-						}
-						if (!exists) {
-							if (ft.top_message > 0 && ft.read_inbox_max_id >= ft.top_message) {
-								ft.unread_count = 0;
-							}
-							current_peer->topics->push_back(ft);
-						}
-					}
-				}
-				bool has_gen = false;
-				for (size_t g = 0; g < current_peer->topics->size(); g++) {
-					if (current_peer->topics->at(g).id == 1 || current_peer->topics->at(g).title_missing || (current_peer->topics->at(g).title && _wcsicmp(current_peer->topics->at(g).title, L"General") == 0)) {
-						has_gen = true;
-						break;
-					}
-				}
-				if (!has_gen) {
-					ForumTopic ft;
-					memset(&ft, 0, sizeof(ForumTopic));
-					ft.id = 1;
-					ft.title = _wcsdup(L"General");
-					current_peer->topics->insert(current_peer->topics->begin(), ft);
-				}
-				SendMessage(hComboBoxTopics, CB_RESETCONTENT, 0, 0);
-				for (size_t t2 = 0; t2 < current_peer->topics->size(); t2++) {
-					ForumTopic* ft_ptr = &current_peer->topics->at(t2);
-					SendMessage(hComboBoxTopics, CB_ADDSTRING, 0, (LPARAM)get_topic_title(ft_ptr));
-					SendMessage(hComboBoxTopics, CB_SETITEMDATA, t2, (LPARAM)ft_ptr->id);
-					if (ft_ptr->icon_emoji_id != 0) {
-						unknown_custom_emoji_solver(0, 0, 0, ft_ptr->icon_emoji_id, true);
-					}
-				}
-				get_unknown_custom_emojis();
-				if (current_peer->topics->size() > 0) {
-					int cur_sel = 0;
-					int target_tid = (current_peer->requested_topic_id > 0) ? current_peer->requested_topic_id : current_peer->active_topic_id;
-					current_peer->requested_topic_id = 0;
-					if (target_tid > 0) {
-						for (size_t t2 = 0; t2 < current_peer->topics->size(); t2++) {
-							if (current_peer->topics->at(t2).id == target_tid) {
-								cur_sel = t2;
-								break;
-							}
-						}
-					}
-					SendMessage(hComboBoxTopics, CB_SETCURSEL, cur_sel, 0);
-					current_peer->active_topic_id = current_peer->topics->at(cur_sel).id;
-					ShowWindow(hComboBoxTopics, SW_SHOW);
-					SendMessage(hMain, WM_SIZE, 0, MAKELPARAM(width, height));
-					status_bar_status(current_peer);
-					if (messages.size() == 0) {
-						SendMessage(chat, WM_SETTEXT, 0, (LPARAM)L"");
-						no_more_msgs = false;
-						getting_history = false;
-						get_history();
-					}
-				}
-			}
-		}
+	case TL_MESSAGES_FORUM_TOPICS:
+		if (current_peer && length > 12) upsert_forum_topics(current_peer, unenc_response + 12, length - 12, true);
 		break;
-	}
 	case TL_MESSAGES_AFFECTED_HISTORY:
 		break;
 	case TL_AUTH_LOGIN_TOKEN: {
@@ -2648,10 +2252,12 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 	case TL_MEDIA_PHOTO:
 	case TL_MEDIA_DOCUMENT:
 		if (sendMultiMedia != NULL) {
-			bool photo = (constructor == TL_MEDIA_PHOTO) ? true : false;
+			bool photo = (constructor == TL_MEDIA_PHOTO);
 			int peer_len = (read_le(sendMultiMedia + 40, 4) == TL_INPUT_PEER_CHAT) ? 12 : 20;
-			int count = read_le(sendMultiMedia + 44 + peer_len, 4);
-			int offset = 48 + peer_len;
+			int offset = 40 + peer_len;
+			if (read_le(sendMultiMedia + 36, 4) & 1) offset += (read_le(sendMultiMedia + offset + 4, 4) & 1) ? 16 : 12;
+			int count = read_le(sendMultiMedia + offset + 4, 4);
+			offset += 8;
 			bool finished = true;
 			for (int i = 0; i < count; i++) {
 				if (memcmp(sendMultiMedia + offset + 8, last_rpcresult_msgid, 8) == 0) {
@@ -2774,7 +2380,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		acknowledgement = false;	
 		break;
 	default:
-		telegacy_log("[UNHANDLED CONSTRUCTOR] cons=0x%08x, len=%d", constructor, length);
+		telegacy_log("[UNHANDLED] cons=0x%08x, len=%d", constructor, length);
 		break;
 	}
 
@@ -3024,22 +2630,20 @@ int update_handler(BYTE* update) {
 		}
 		break;
 	case TL_UPDATE_MESSAGE_REACTIONS: {
-		bytes_count += 36;
-		if (current_peer && memcmp(current_peer->id, update + 12, 8) == 0) {
-			for (int i = 0; i < messages.size(); i++) {
+		int flags = read_le(update + 4, 4);
+		int react_off = 24 + ((flags & (1 << 0)) ? 4 : 0) + ((flags & (1 << 1)) ? 12 : 0);
+		bytes_count = react_off + msgreact_offset(update + react_off);
+		if (current_peer && memcmp(current_peer->id, update + 12, 8) == 0 && !(flags & (1 << 1))) {
+			for (int i = 0; i < (int)messages.size(); i++) {
 				if (memcmp(&messages[i].id, update + 20, 4) == 0) {
-					while (messages[i].end_char == messages[i].end_footer) i++;
+					while (i + 1 < (int)messages.size() && messages[i].end_char == messages[i].end_footer) i++;
 					messages[i].reacted.clear();
-					int flags = read_le(update + 4, 4);
-					if (flags & (1 << 0)) bytes_count += 4;
-					if (flags & (1 << 1)) bytes_count += 12;
-					if (flags) break;
 					CHARRANGE cr;
 					cr.cpMin = messages[i].start_reactions;
 					cr.cpMax = messages[i].end_footer - 2;
-					memcpy(update + bytes_count - 12, &messages[i].id, 4);
-					memcpy(update + bytes_count - 8, &i, 4);
-					int diff = replace_in_chat(NULL, &cr, NULL, NULL, update + bytes_count - 4, NULL, NULL);
+					memcpy(update + react_off + 4, &messages[i].id, 4);
+					memcpy(update + react_off + 8, &i, 4);
+					int diff = replace_in_chat(NULL, &cr, NULL, NULL, update + react_off + 12, NULL, NULL);
 					messages[i].end_footer += diff;
 					get_unknown_custom_emojis();
 					break;

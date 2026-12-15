@@ -1,5 +1,5 @@
 /*
-Copyright Â© 2026 N3xtery
+Copyright © 2026 N3xtery
 
 This file is part of Telegacy.
 
@@ -12,335 +12,118 @@ You should have received a copy of the GNU General Public License along with Tel
 
 #include <telegacy.h>
 
-// Drafts & Topics
-#define TL_DRAFT_MESSAGE_EMPTY              0x1b0c841a // draftMessageEmpty
-#define TL_DRAFT_MESSAGE                    0x96eaa5eb // draftMessage
-#define TL_INPUT_REPLY_TO_MSG               0x3bd4b7c2 // inputReplyToMessage
-#define TL_INPUT_REPLY_TO_STORY             0x5881323a // inputReplyToStory
-#define TL_FORUM_TOPIC                      0xfcdad815 // forumTopic
-#define TL_FORUM_TOPIC_DELETED              0x023f109b // forumTopicDeleted
+static int inputpeer_offset(BYTE* unenc_response);
 
-// Channel Emoji Status
-#define TL_EMOJI_STATUS                     0xe7ff068a // emojiStatus
-#define TL_EMOJI_STATUS_EMPTY               0x2de11aae // emojiStatusEmpty
+static int inputmedia_offset(BYTE* buf) {
+	int cons = read_le(buf, 4);
+	if (cons == TL_INPUT_MEDIA_EMPTY) return 4;
+	if (cons == TL_INPUT_MEDIA_WEB_PAGE) return 8 + tlstr_len(buf + 8, true);
+	return 0;
+}
 
-// Media (Dice)
-#define TL_MEDIA_DICE                       0x08cbec07 // messageMediaDice
-
-// Keyboard Buttons
-#define TL_KB_BUTTON                        0x7d170cff // keyboardButton
-#define TL_KB_BUTTON_PHONE                  0x417efd8f // keyboardButtonRequestPhone
-#define TL_KB_BUTTON_GEO                    0xaa40f94d // keyboardButtonRequestGeoLocation
-#define TL_KB_BUTTON_GAME                   0x89c590f9 // keyboardButtonGame
-#define TL_KB_BUTTON_BUY                    0x3fa53905 // keyboardButtonBuy
-#define TL_KB_BUTTON_URL                    0xd80c25ec // keyboardButtonUrl
-#define TL_KB_BUTTON_CALLBACK               0xe62bc960 // keyboardButtonCallback
-#define TL_KB_BUTTON_WEBVIEW                0xe846b1a0 // keyboardButtonWebView
-#define TL_KB_BUTTON_SIMPLE_WEBVIEW         0xe15c4370 // keyboardButtonSimpleWebView
-#define TL_KB_BUTTON_COPY                   0xbcc4af10 // keyboardButtonCopy
-#define TL_KB_BUTTON_SWITCH_INLINE          0x991399fc // keyboardButtonSwitchInline
-#define TL_KB_BUTTON_URL_AUTH               0xf51006f9 // keyboardButtonUrlAuth
-#define TL_INPUT_KB_BUTTON_URL_AUTH         0x68013e72 // inputKeyboardButtonUrlAuth
-#define TL_KB_BUTTON_POLL                   0x7a11d782 // keyboardButtonRequestPoll
-#define TL_INPUT_KB_BUTTON_USER             0x7d5e07c7 // inputKeyboardButtonUserProfile
-#define TL_KB_BUTTON_USER                   0xc0fd5d09 // keyboardButtonUserProfile
-#define TL_KB_BUTTON_REQUEST_PEER           0x5b0f15f5 // keyboardButtonRequestPeer
-#define TL_INPUT_KB_BUTTON_REQUEST_PEER     0x02b78156 // inputKeyboardButtonRequestPeer
-
-// Star Gifts & Attributes
-#define TL_STAR_GIFT                        0x313a9547 // starGift
-#define TL_STAR_GIFT_ATT_MODEL              0x565251e2 // starGiftAttributeModel
-#define TL_STAR_GIFT_ATT_PATTERN            0x4e7085ea // starGiftAttributePattern
-#define TL_STAR_GIFT_ATT_BACKDROP           0x9f2504e4 // starGiftAttributeBackdrop
-#define TL_STAR_GIFT_ATT_ORIGINAL           0xe0bff26c // starGiftAttributeOriginalDetails
-
-// Service Message Actions & Requests
-#define TL_ACTION_WEBVIEW_DATA_SENT         0xb4c38cb5 // messageActionWebViewDataSent
-#define TL_ACTION_GAME_SCORE                0x92a72876 // messageActionGameScore
-#define TL_ACTION_GIVEAWAY_RESULTS          0x87e2f155 // messageActionGiveawayResults
-#define TL_ACTION_PAYMENT_SENT_ME           0xffa00ccc // messageActionPaymentSentMe
-#define TL_ACTION_PAYMENT_SENT              0xc624b16e // messageActionPaymentSent
-#define TL_ACTION_BOT_ALLOWED               0xc516d679 // messageActionBotAllowed
-#define TL_BOT_APP_NOT_MODIFIED             0x5da674b7 // botAppNotModified
-#define TL_ACTION_SECURE_VALUES_SENT_ME     0x1b287353 // messageActionSecureValuesSentMe
-#define TL_ACTION_SECURE_VALUES_SENT        0xd95c6154 // messageActionSecureValuesSent
-#define TL_ACTION_GEO_PROXIMITY_REACHED     0x98e0d697 // messageActionGeoProximityReached
-#define TL_ACTION_GROUP_CALL                0x7a0d7f42 // messageActionGroupCall
-#define TL_ACTION_INVITE_TO_GROUP_CALL      0x502f92f7 // messageActionInviteToGroupCall
-#define TL_ACTION_SET_MESSAGES_TTL          0x3c134d7b // messageActionSetMessagesTTL
-#define TL_ACTION_GROUP_CALL_SCHEDULED      0xb3a07661 // messageActionGroupCallScheduled
-#define TL_ACTION_WEBVIEW_DATA_SENT_ME      0x47dd8079 // messageActionWebViewDataSentMe
-#define TL_ACTION_GIFT_PREMIUM              0x48e91302 // messageActionGiftPremium
-#define TL_ACTION_SUGGEST_PROFILE_PHOTO     0x57de635e // messageActionSuggestProfilePhoto
-#define TL_ACTION_REQUESTED_PEER            0x31518e9b // messageActionRequestedPeer
-#define TL_ACTION_GIFT_CODE                 0x31c48347 // messageActionGiftCode
-#define TL_ACTION_GIVEAWAY_LAUNCH           0xa80f51e4 // messageActionGiveawayLaunch
-#define TL_ACTION_BOOST_APPLY               0xcc02aa6d // messageActionBoostApply
-#define TL_ACTION_REQUESTED_PEER_SENT_ME    0x93b31848 // messageActionRequestedPeerSentMe
-#define TL_REQUESTED_PEER_USER              0xd62ff46a // requestedPeerUser
-#define TL_REQUESTED_PEER_CHANNEL           0x8ba403e4 // requestedPeerChannel
-#define TL_ACTION_PAYMENT_REFUNDED          0x41b3e202 // messageActionPaymentRefunded
-#define TL_ACTION_GIFT_STARS                0x45d5b021 // messageActionGiftStars
-#define TL_ACTION_PRIZE_STARS               0xb00c47a2 // messageActionPrizeStars
-#define TL_ACTION_STAR_GIFT                 0xea2c31d3 // messageActionStarGift
-#define TL_ACTION_STAR_GIFT_UNIQUE          0xe6c31522 // messageActionStarGiftUnique
-
-// Reply Headers
-#define TL_REPLY_STORY_HEADER               0x0e5af939 // messageReplyStoryHeader
-
-// Send Message Actions
-#define TL_SEND_MSG_UPLOAD_VIDEO            0xe9763aec // sendMessageUploadVideoAction
-#define TL_SEND_MSG_UPLOAD_AUDIO            0xf351d7ab // sendMessageUploadAudioAction
-#define TL_SEND_MSG_UPLOAD_PHOTO            0xd1d34a26 // sendMessageUploadPhotoAction
-#define TL_SEND_MSG_UPLOAD_ROUND            0x243e1c66 // sendMessageUploadRoundAction
-#define TL_SEND_MSG_HISTORY_IMPORT          0xdbda9246 // sendMessageHistoryImportAction
-#define TL_SEND_MSG_EMOJI_INTERACTION_SEEN  0xb665902e // sendMessageEmojiInteractionSeen
-#define TL_SEND_MSG_EMOJI_INTERACTION       0x25972bcb // sendMessageEmojiInteraction
-
-// Peer Notifications & Bot Menu & Invites & Reactions
-#define TL_NOTIFICATION_SOUND_LOCAL         0x830b9ae4 // notificationSoundLocal
-#define TL_NOTIFICATION_SOUND_RINGTONE      0xff6c8049 // notificationSoundRingtone
-#define TL_BOT_MENU_BUTTON                  0xc7b57ce6 // botMenuButton
-#define TL_CHAT_INVITE_EXPORTED             0xa22cbd96 // chatInviteExported
-#define TL_CHAT_REACTIONS_SOME              0x661d4037 // chatReactionsSome
-#define TL_REACTION_EMOJI                   0x1b2286b8 // reactionEmoji
-#define TL_REACTION_CUSTOM_EMOJI            0x8935fc73 // reactionCustomEmoji
-#define TL_CHAT_REACTIONS_NONE              0xeafc32bc // chatReactionsNone
-
-// Core Input Peers & Users & Channels
-#define TL_INPUT_PEER_CHAT                  0x35a95cb9 // inputPeerChat
-#define TL_INPUT_PEER_USER                  0xdde8a54c // inputPeerUser
-#define TL_INPUT_PEER_CHANNEL               0x27bcbbfc // inputPeerChannel
-#define TL_INPUT_PEER_USER_FROM_MESSAGE     0xa87b0a1c // inputPeerUserFromMessage
-#define TL_INPUT_PEER_CHANNEL_FROM_MESSAGE  0xbd2a0840 // inputPeerChannelFromMessage
-#define TL_INPUT_USER                       0xf21158c6 // inputUser
-#define TL_INPUT_USER_FROM_MESSAGE          0x1da448e2 // inputUserFromMessage
-#define TL_INPUT_CHANNEL                    0xf35aec28 // inputChannel
-#define TL_INPUT_CHANNEL_FROM_MESSAGE       0x5b934f9d // inputChannelFromMessage
-
-// Geo & Empty Objects
-#define TL_GEO_POINT                        0xb2a2f663 // geoPoint
-#define TL_PHOTO_EMPTY                      0x2331b22d // photoEmpty
-#define TL_DOCUMENT_EMPTY                   0x36f8c871 // documentEmpty
-
-// RichText
-#define TL_TEXT_EMPTY                       0xdc3d824f // textEmpty
-#define TL_TEXT_PLAIN                       0x744694e0 // textPlain
-#define TL_TEXT_URL                         0x3c2884c1 // textUrl
-#define TL_TEXT_EMAIL                       0xde5a0dd6 // textEmail
-#define TL_TEXT_PHONE                       0x1ccb966a // textPhone
-#define TL_TEXT_ANCHOR                      0x35553762 // textAnchor
-#define TL_TEXT_CONCAT                      0x7e6260d7 // textConcat
-#define TL_TEXT_IMAGE                       0x081ccf4f // textImage
-
-// Message Entities
-#define TL_ENTITY_MENTION_NAME              0xdc7b1140 // messageEntityMentionName
-#define TL_ENTITY_INPUT_MENTION_NAME        0x208e68c9 // inputMessageEntityMentionName
-#define TL_ENTITY_BOLD                      0xbd610bc9 // messageEntityBold
-#define TL_ENTITY_ITALIC                    0x826f8b60 // messageEntityItalic
-#define TL_ENTITY_UNDERLINE                 0x9c4e7e8b // messageEntityUnderline
-#define TL_ENTITY_STRIKE                    0xbf0693d4 // messageEntityStrike
-#define TL_ENTITY_BLOCKQUOTE                0xf1ccaaac // messageEntityBlockquote
-#define TL_ENTITY_CODE                      0x28a20571 // messageEntityCode
-#define TL_ENTITY_PRE                       0x73924be0 // messageEntityPre
-#define TL_ENTITY_URL                       0x6ed02538 // messageEntityUrl
-#define TL_ENTITY_TEXT_URL                  0x76a6d327 // messageEntityTextUrl
-#define TL_ENTITY_SPOILER                   0x32ca960f // messageEntitySpoiler
-#define TL_ENTITY_CUSTOM_EMOJI              0xc8cf05f8 // messageEntityCustomEmoji
-
-// Extended Media, Secure File, Wallpaper
-#define TL_MSG_EXTENDED_MEDIA_PREVIEW       0xad628cc8 // messageExtendedMediaPreview
-#define TL_SECURE_FILE_EMPTY                0x64199744 // secureFileEmpty
-#define TL_WALLPAPER                        0xa437c3ed // wallPaper
-
-// Reply Markups & Request Peer Types & Keyboard Styles
-#define TL_REPLY_KEYBOARD_HIDE              0xa03e5b85 // replyKeyboardHide
-#define TL_REPLY_KEYBOARD_FORCE_REPLY       0x86b40b08 // replyKeyboardForceReply
-#define TL_REPLY_KEYBOARD_MARKUP            0x85dd99d1 // replyKeyboardMarkup
-#define TL_REPLY_INLINE_MARKUP              0x48a30254 // replyInlineMarkup
-#define TL_REQUEST_PEER_TYPE_USER           0x5f3b8a00 // requestPeerTypeUser
-#define TL_REQUEST_PEER_TYPE_CHAT           0xc9f06e1b // requestPeerTypeChat
-#define TL_REQUEST_PEER_TYPE_BROADCAST      0x339bef6c // requestPeerTypeBroadcast
-#define TL_KB_BUTTON_STYLE                  0x4fdd3430 // keyboardButtonStyle
-
-// Input Sticker Sets
-#define TL_INPUT_STICKER_SET_ID             0x9de7a269 // inputStickerSetID
-#define TL_INPUT_STICKER_SET_SHORT_NAME     0x861cc8a0 // inputStickerSetShortName
-#define TL_INPUT_STICKER_SET_DICE           0xe67f520e // inputStickerSetDice
-
-// Photo & Video Sizes
-#define TL_PHOTO_SIZE                       0x75c78e60 // photoSize
-#define TL_PHOTO_CACHED_SIZE                0x021e1ad6 // photoCachedSize
-#define TL_PHOTO_STRIPPED_SIZE              0xe0b0bc2e // photoStrippedSize
-#define TL_PHOTO_PATH_SIZE                  0xd8214d41 // photoPathSize
-#define TL_VIDEO_SIZE                       0xde33b094 // videoSize
-#define TL_VIDEO_SIZE_EMOJI_MARKUP          0xf85c413c // videoSizeEmojiMarkup
-#define TL_VIDEO_SIZE_STICKER_MARKUP        0x0da082fe // videoSizeStickerMarkup
-
-// Story & Privacy & Media Areas
-#define TL_STORY_ITEM_DELETED               	0x51e6ee4f // storyItemDeleted
-#define TL_STORY_ITEM_SKIPPED               	0xffadc913 // storyItemSkipped
-#define TL_PRIVACY_ALLOW_USERS              	0xb8905fb2 // privacyValueAllowUsers
-#define TL_PRIVACY_DISALLOW_USERS           	0xe4621141 // privacyValueDisallowUsers
-#define TL_PRIVACY_ALLOW_CHAT_PARTICIPANTS  	0x6b134e8e // privacyValueAllowChatParticipants
-#define TL_PRIVACY_DISALLOW_CHAT_PARTICIPANTS 	0x41c87565 // privacyValueDisallowChatParticipants
-#define TL_MEDIA_AREA_VENUE                 	0xbe82db9c // mediaAreaVenue
-#define TL_MEDIA_AREA_GEO_POINT             	0xcad5452d // mediaAreaGeoPoint
-#define TL_MEDIA_AREA_SUGGESTED_REACTION    	0x14455871 // mediaAreaSuggestedReaction
-#define TL_MEDIA_AREA_CHANNEL_POST          	0x770416af // mediaAreaChannelPost
-#define TL_INPUT_MEDIA_AREA_VENUE           	0xb282217f // inputMediaAreaVenue
-#define TL_INPUT_MEDIA_AREA_CHANNEL_POST    	0x2271f2bf // inputMediaAreaChannelPost
-#define TL_MEDIA_AREA_URL                   	0x37381085 // mediaAreaUrl
-#define TL_MEDIA_AREA_WEATHER               	0x49a6549c // mediaAreaWeather
-
-// Message Media
-#define TL_MEDIA_VENUE                      0x2ec0533f // messageMediaVenue
-#define TL_MEDIA_GEO_LIVE                   0xb940c666 // messageMediaGeoLive
-#define TL_MEDIA_WEB_PAGE                   0xddf10c3b // messageMediaWebPage
-#define TL_MEDIA_GAME                       0xfdb19008 // messageMediaGame
-#define TL_MEDIA_INVOICE                    0xf6a548d3 // messageMediaInvoice
-#define TL_MEDIA_STORY                      0x68cb6283 // messageMediaStory
-#define TL_MEDIA_GIVEAWAY                   0xaa073beb // messageMediaGiveaway
-#define TL_MEDIA_GIVEAWAY_RESULTS           0xceaa3ea1 // messageMediaGiveawayResults
-#define TL_MEDIA_PAID_MEDIA                 0xa8852491 // messageMediaPaidMedia
-#define TL_WEB_PAGE_EMPTY                   0x211a1788 // webPageEmpty
-#define TL_WEB_PAGE_PENDING                 0xb0d13e47 // webPagePending
-#define TL_WEB_PAGE                         0xe89c45b2 // webPage
-#define TL_WEB_PAGE_NOT_MODIFIED            0x7311ca11 // webPageNotModified
-#define TL_WEB_PAGE_ATT_THEME               0x54b56617 // webPageAttributeTheme
-#define TL_WEB_PAGE_ATT_STORY               0x2e94c3e7 // webPageAttributeStory
-#define TL_WEB_PAGE_ATT_STICKER_SET         0x50cc03d3 // webPageAttributeStickerSet
-#define TL_WEB_DOCUMENT                     0x1c570ed1 // webDocument
-#define TL_POLL                             0x966e2dbf // poll
-#define TL_POLL_ANSWER                      0x4b7d786a // pollAnswer
-#define TL_POLL_ANSWER_VOTERS               0x3645230a // pollAnswerVoters
-#define TL_POLL_RESULTS                     0xba7bb15e // pollResults
-
-// Page Blocks (Instant View)
-#define TL_PAGE_BLOCK_UNSUPPORTED           0x13567e8a // pageBlockUnsupported
-#define TL_PAGE_BLOCK_DIVIDER               0xdb20b188 // pageBlockDivider
-#define TL_PAGE_BLOCK_AUTHOR_DATE           0xbaafe5e0 // pageBlockAuthorDate
-#define TL_PAGE_BLOCK_PREFORMATTED          0xc070d93e // pageBlockPreformatted
-#define TL_PAGE_BLOCK_ANCHOR                0xce0d37b0 // pageBlockAnchor
-#define TL_PAGE_BLOCK_LIST                  0xe4e88011 // pageBlockList
-#define TL_PAGE_LIST_ITEM_TEXT              0xb92fb6cd // pageListItemText
-#define TL_PAGE_BLOCK_BLOCKQUOTE            0x263d7c26 // pageBlockBlockquote
-#define TL_PAGE_BLOCK_PULLQUOTE             0x4f4456d3 // pageBlockPullquote
-#define TL_PAGE_BLOCK_PHOTO                 0x1759c560 // pageBlockPhoto
-#define TL_PAGE_BLOCK_VIDEO                 0x7c8fe7b6 // pageBlockVideo
-#define TL_PAGE_BLOCK_COVER                 0x39f23300 // pageBlockCover
-#define TL_PAGE_BLOCK_EMBED                 0xa8718dc5 // pageBlockEmbed
-#define TL_PAGE_BLOCK_EMBED_POST            0xf259a80b // pageBlockEmbedPost
-#define TL_PAGE_BLOCK_COLLAGE               0x65a0fa4d // pageBlockCollage
-#define TL_PAGE_BLOCK_SLIDESHOW             0x031f9590 // pageBlockSlideshow
-#define TL_PAGE_BLOCK_CHANNEL               0xef1751b5 // pageBlockChannel
-#define TL_PAGE_BLOCK_AUDIO                 0x804361ea // pageBlockAudio
-#define TL_PAGE_BLOCK_DETAILS               0x76768bed // pageBlockDetails
-#define TL_PAGE_BLOCK_RELATED_ARTICLES      0x16115a96 // pageBlockRelatedArticles
-#define TL_PAGE_BLOCK_MAP                   0xa44f3ef6 // pageBlockMap
-#define TL_PAGE_BLOCK_ORDERED_LIST          0x9a8ae1e1 // pageBlockOrderedList
-#define TL_PAGE_LIST_ORDERED_ITEM_TEXT      0x5e068047 // pageListOrderedItemText
-#define TL_PAGE_BLOCK_TABLE                 0xbf4dea82 // pageBlockTable
-
-int draftmessage_offset(BYTE* buf) {
+static int draftmessage_offset(BYTE* buf) {
 	int cons = read_le(buf, 4);
 	if (cons == TL_DRAFT_MESSAGE_EMPTY) {
 		int flags = read_le(buf + 4, 4);
 		return 8 + ((flags & 1) ? 4 : 0);
-	} else if (cons == TL_DRAFT_MESSAGE) {
-		int flags = read_le(buf + 4, 4);
-		int offset = 8;
-		if (flags & (1 << 4)) { // reply_to:InputReplyTo
-			int rcons = read_le(buf + offset, 4);
-			offset += 4;
-			if (rcons == TL_INPUT_REPLY_TO_MSG) {
-				int rflags = read_le(buf + offset, 4);
-				offset += 8;
-				if (rflags & (1 << 0)) offset += 4;
-				if (rflags & (1 << 1)) offset += 12;
-				if (rflags & (1 << 2)) offset += tlstr_len(buf + offset, true);
-				if (rflags & (1 << 3)) {
-					int qcount = read_le(buf + offset + 4, 4);
-					offset += 8;
-					for (int k = 0; k < qcount; k++) offset += msgent_offset(buf + offset, NULL);
-				}
-				if (rflags & (1 << 4)) offset += 4;
-				if (rcons == TL_INPUT_REPLY_TO_MSG) {
-					if (rflags & (1 << 5)) offset += inputpeer_offset(buf + offset);
-					if (rflags & (1 << 6)) offset += 4;
-					if (rflags & (1 << 7)) offset += tlstr_len(buf + offset, true);
-				}
-			} else if (rcons == TL_INPUT_REPLY_TO_STORY) offset += 16;
-		}
-		offset += tlstr_len(buf + offset, true);
-		if (flags & (1 << 3)) {
-			int ecount = read_le(buf + offset + 4, 4);
-			offset += 8;
-			for (int k = 0; k < ecount; k++) offset += msgent_offset(buf + offset, NULL);
-		}
-		if (flags & (1 << 5)) offset += place_inputmedia(buf + offset, NULL, 0);
-		offset += 4;
-		if (flags & (1 << 7)) offset += 8;
-		if (flags & (1 << 8)) offset += 4;
-		return offset;
 	}
-	return 4;
+	if (cons != TL_DRAFT_MESSAGE) return 0;
+	int flags = read_le(buf + 4, 4);
+	int offset = 8;
+	if (flags & (1 << 4)) {
+		int rcons = read_le(buf + offset, 4);
+		offset += 4;
+		if (rcons == TL_INPUT_REPLY_TO_MSG) {
+			int rflags = read_le(buf + offset, 4);
+			offset += 8;
+			if (rflags & (1 << 0)) offset += 4;
+			if (rflags & (1 << 1)) offset += inputpeer_offset(buf + offset);
+			if (rflags & (1 << 2)) offset += tlstr_len(buf + offset, true);
+			if (rflags & (1 << 3)) {
+				int qcount = read_le(buf + offset + 4, 4);
+				offset += 8;
+				for (int k = 0; k < qcount; k++) offset += msgent_offset(buf + offset, NULL);
+			}
+			if (rflags & (1 << 4)) offset += 4;
+			if (rflags & (1 << 5)) offset += inputpeer_offset(buf + offset);
+			if (rflags & (1 << 6)) offset += 4;
+			if (rflags & (1 << 7)) offset += tlstr_len(buf + offset, true);
+		} else if (rcons == TL_INPUT_REPLY_TO_STORY)
+			offset += inputpeer_offset(buf + offset) + 4;
+		else if (rcons == TL_INPUT_REPLY_TO_MONOFORUM)
+			offset += inputpeer_offset(buf + offset);
+		else return 0;
+	}
+	offset += tlstr_len(buf + offset, true);
+	if (flags & (1 << 3)) {
+		int ecount = read_le(buf + offset + 4, 4);
+		offset += 8;
+		for (int k = 0; k < ecount; k++) offset += msgent_offset(buf + offset, NULL);
+	}
+	if (flags & (1 << 5)) {
+		int mlen = inputmedia_offset(buf + offset);
+		if (!mlen) return 0;
+		offset += mlen;
+	}
+	offset += 4;
+	if (flags & (1 << 7)) offset += 8;
+	if (flags & (1 << 8)) {
+		if (read_le(buf + offset, 4) != TL_SUGGESTED_POST) return 0;
+		int sflags = read_le(buf + offset + 4, 4);
+		offset += 8;
+		if (sflags & (1 << 3)) {
+			int price_cons = read_le(buf + offset, 4);
+			if (price_cons == TL_STARS_AMOUNT) offset += 16;
+			else if (price_cons == TL_STARS_TON_AMOUNT) offset += 12;
+			else return 0;
+		}
+		if (sflags & (1 << 0)) offset += 4;
+	}
+	return offset;
 }
 
 int forumtopic_offset(BYTE* unenc_response, ForumTopic* topic) {
-	int offset = 0;
 	int cons = read_le(unenc_response, 4);
-	offset += 4;
+	int offset = 4;
 	if (cons == TL_FORUM_TOPIC_DELETED) {
 		if (topic) topic->id = read_le(unenc_response + offset, 4);
-		offset += 4;
-		return offset;
+		return offset + 4;
 	}
-	if (cons == TL_FORUM_TOPIC) {
-		int flags = read_le(unenc_response + offset, 4);
-		offset += 4;
-		if (topic) {
-			topic->closed = (flags & (1 << 2)) ? true : false;
-			topic->pinned = (flags & (1 << 3)) ? true : false;
-			topic->hidden = (flags & (1 << 6)) ? true : false;
-			topic->title_missing = (flags & (1 << 7)) ? true : false;
-			topic->id = read_le(unenc_response + offset, 4);
-		}
-		offset += 4; // id
-		offset += 4; // date
-		offset += 12; // peer:Peer
-		if (topic) {
-			topic->title = read_string(unenc_response + offset, NULL);
-		}
-		offset += tlstr_len(unenc_response + offset, true); // title:string
-		if (topic) {
-			topic->icon_color = read_le(unenc_response + offset, 4);
-		}
-		offset += 4; // icon_color:int
+	if (cons != TL_FORUM_TOPIC) return 0;
+	int flags = read_le(unenc_response + offset, 4);
+	offset += 24;
+	offset += tlstr_len(unenc_response + offset, true);
+	if (topic) {
+		topic->id = read_le(unenc_response + 8, 4);
+		topic->title = read_string(unenc_response + 28, NULL);
+		topic->closed = (flags & (1 << 2)) != 0;
+		topic->icon_color = read_le(unenc_response + offset, 4);
 		if (flags & (1 << 0)) {
-			if (topic) topic->icon_emoji_id = read_le(unenc_response + offset, 8);
-			offset += 8; // icon_emoji_id:long
-		} else if (topic) topic->icon_emoji_id = 0;
-		if (topic) topic->top_message = read_le(unenc_response + offset, 4);
-		offset += 4; // top_message:int
-		if (topic) topic->read_inbox_max_id = read_le(unenc_response + offset, 4);
-		offset += 4; // read_inbox_max_id:int
-		offset += 4; // read_outbox_max_id:int
-		if (topic) topic->unread_count = read_le(unenc_response + offset, 4);
-		offset += 4; // unread_count:int
-		if (topic) topic->unread_mentions_count = read_le(unenc_response + offset, 4);
-		offset += 4; // unread_mentions_count:int
-		if (topic) topic->unread_reactions_count = read_le(unenc_response + offset, 4);
-		offset += 4; // unread_reactions_count:int
-		offset += 4; // unread_poll_votes_count:int
-		offset += 12; // from_id:Peer
-		offset += peernotifyset_offset(unenc_response + offset); // notify_settings:PeerNotifySettings
-		if (flags & (1 << 4)) {
-			offset += draftmessage_offset(unenc_response + offset); // draft:DraftMessage
+			topic->icon_emoji_id = read_le(unenc_response + offset + 4, 8);
+			offset += 8;
+		} else topic->icon_emoji_id = 0;
+		if (!(flags & (1 << 5))) {
+			topic->pinned = (flags & (1 << 3)) != 0;
+			topic->hidden = (flags & (1 << 6)) != 0;
+			topic->title_missing = (flags & (1 << 7)) != 0;
+			topic->top_message = read_le(unenc_response + offset + 4, 4);
+			topic->read_inbox_max_id = read_le(unenc_response + offset + 8, 4);
+			topic->unread_count = read_le(unenc_response + offset + 16, 4);
+			topic->unread_mentions_count = read_le(unenc_response + offset + 20, 4);
+			topic->unread_reactions_count = read_le(unenc_response + offset + 24, 4);
 		}
-		return offset;
+	} else if (flags & (1 << 0)) offset += 8;
+	offset += 44;
+	offset += peernotifyset_offset(unenc_response + offset);
+	if (flags & (1 << 4)) {
+		int draft_len = draftmessage_offset(unenc_response + offset);
+		if (!draft_len) {
+			if (topic && topic->title) { free(topic->title); topic->title = NULL; }
+			return 0;
+		}
+		offset += draft_len;
 	}
-	return 4;
+	return offset;
 }
 
 int msgfwd_offset(BYTE* unenc_response) {
@@ -563,7 +346,7 @@ int pagecaption_offset(BYTE* unenc_response) {
 	return offset_msg;
 }
 
-int inputpeer_offset(BYTE* unenc_response) {
+static int inputpeer_offset(BYTE* unenc_response) {
 	int offset_msg = 0;
 	int inputpeer_cons = read_le(unenc_response + offset_msg, 4);
 	offset_msg += 4;
@@ -650,7 +433,11 @@ int pageblock_offset(BYTE* unenc_response) {
 			else {
 				int count2 = read_le(unenc_response + offset_msg + 4, 4);
 				offset_msg += 8;
-				for (int j = 0; j < count2; j++) offset_msg += pageblock_offset(unenc_response + offset_msg);
+				for (int j = 0; j < count2; j++) {
+					int step = pageblock_offset(unenc_response + offset_msg);
+					if (!step) return 0;
+					offset_msg += step;
+				}
 			}
 		}
 		break;
@@ -674,9 +461,12 @@ int pageblock_offset(BYTE* unenc_response) {
 		offset_msg += 12;
 		offset_msg += pagecaption_offset(unenc_response + offset_msg);
 		break;
-	case TL_PAGE_BLOCK_COVER:
-		offset_msg += pageblock_offset(unenc_response + offset_msg);
+	case TL_PAGE_BLOCK_COVER: {
+		int step = pageblock_offset(unenc_response + offset_msg);
+		if (!step) return 0;
+		offset_msg += step;
 		break;
+	}
 	case TL_PAGE_BLOCK_EMBED: {
 		int flags = read_le(unenc_response + offset_msg, 4);
 		offset_msg += 4;
@@ -694,7 +484,11 @@ int pageblock_offset(BYTE* unenc_response) {
 		offset_msg += 4;
 		int count = read_le(unenc_response + offset_msg + 4, 4);
 		offset_msg += 8;
-		for (int i = 0; i < count; i++) offset_msg += pageblock_offset(unenc_response + offset_msg);
+		for (int i = 0; i < count; i++) {
+			int step = pageblock_offset(unenc_response + offset_msg);
+			if (!step) return 0;
+			offset_msg += step;
+		}
 		offset_msg += pagecaption_offset(unenc_response + offset_msg);
 		break;
 	}
@@ -702,7 +496,11 @@ int pageblock_offset(BYTE* unenc_response) {
 	case TL_PAGE_BLOCK_SLIDESHOW: {
 		int count = read_le(unenc_response + offset_msg + 4, 4);
 		offset_msg += 8;
-		for (int i = 0; i < count; i++) offset_msg += pageblock_offset(unenc_response + offset_msg);
+		for (int i = 0; i < count; i++) {
+			int step = pageblock_offset(unenc_response + offset_msg);
+			if (!step) return 0;
+			offset_msg += step;
+		}
 		offset_msg += pagecaption_offset(unenc_response + offset_msg);
 		break;
 	}
@@ -759,15 +557,34 @@ int pageblock_offset(BYTE* unenc_response) {
 					offset_msg += tlstr_len(unenc_response + offset_msg, true);
 				}
 			}
-			if (flags2 & (1 << 4)) offset_msg += 4;
+			if (flags2 & (1 << 4)) {
+				if (read_le(unenc_response + offset_msg, 4) != TL_RECENT_STORY) return 0;
+				int story_flags = read_le(unenc_response + offset_msg + 4, 4);
+				offset_msg += 8;
+				if (story_flags & (1 << 1)) offset_msg += 4;
+			}
 			int peercolor_count = 0;
 			if (flags2 & (1 << 7)) peercolor_count++;
 			if (flags2 & (1 << 8)) peercolor_count++;
 			for (int i = 0; i < peercolor_count; i++) {
+				int color_cons = read_le(unenc_response + offset_msg, 4);
 				int flags_peercolor = read_le(unenc_response + offset_msg + 4, 4);
-				offset_msg += 8;
-				if (flags_peercolor & (1 << 0)) offset_msg += 4;
-				if (flags_peercolor & (1 << 1)) offset_msg += 8;
+				if (color_cons == TL_PEER_COLOR) {
+					offset_msg += 8;
+					if (flags_peercolor & (1 << 0)) offset_msg += 4;
+					if (flags_peercolor & (1 << 1)) offset_msg += 8;
+				} else if (color_cons == TL_PEER_COLOR_COLLECTIBLE) {
+					offset_msg += 36;
+					if (read_le(unenc_response + offset_msg, 4) != TL_VECTOR) return 0;
+					int count = read_le(unenc_response + offset_msg + 4, 4);
+					offset_msg += 8 + count * 4;
+					if (flags_peercolor & (1 << 0)) offset_msg += 4;
+					if (flags_peercolor & (1 << 1)) {
+						if (read_le(unenc_response + offset_msg, 4) != TL_VECTOR) return 0;
+						count = read_le(unenc_response + offset_msg + 4, 4);
+						offset_msg += 8 + count * 4;
+					}
+				} else return 0;
 			}
 			if (flags2 & (1 << 9)) {
 				int emoji_cons = read_le(unenc_response + offset_msg, 4);
@@ -778,14 +595,20 @@ int pageblock_offset(BYTE* unenc_response) {
 					if (flags_em & (1 << 0)) offset_msg += 4; // until:int
 				} else if (emoji_cons == TL_EMOJI_STATUS_EMPTY) {
 					// empty
-				}
+				} else if (emoji_cons == TL_EMOJI_STATUS_COLLECTIBLE) {
+					int flags_em = read_le(unenc_response + offset_msg, 4);
+					offset_msg += 20; // flags, collectible_id, document_id
+					offset_msg += tlstr_len(unenc_response + offset_msg, true); // title
+					offset_msg += tlstr_len(unenc_response + offset_msg, true); // slug
+					offset_msg += 24; // pattern_document_id and four colors
+					if (flags_em & (1 << 0)) offset_msg += 4;
+				} else return 0;
 			}
 			if (flags2 & (1 << 10)) offset_msg += 4;
 			if (flags2 & (1 << 11)) offset_msg += 4;
 			if (flags2 & (1 << 13)) offset_msg += 8;
 			if (flags2 & (1 << 14)) offset_msg += 8;
 			if (flags2 & (1 << 18)) offset_msg += 8;
-			if (flags2 & (1 << 20)) offset_msg += 8;
 			break;
 		}
 		case TL_CHANNEL_FORBIDDEN: {
@@ -833,7 +656,11 @@ int pageblock_offset(BYTE* unenc_response) {
 			else {
 				int count2 = read_le(unenc_response + offset_msg + 4, 4);
 				offset_msg += 8;
-				for (int j = 0; j < count2; j++) offset_msg += pageblock_offset(unenc_response + offset_msg);
+				for (int j = 0; j < count2; j++) {
+					int step = pageblock_offset(unenc_response + offset_msg);
+					if (!step) return 0;
+					offset_msg += step;
+				}
 			}
 		}
 		break;
@@ -842,7 +669,11 @@ int pageblock_offset(BYTE* unenc_response) {
 		offset_msg += 4;
 		int count = read_le(unenc_response + offset_msg + 4, 4);
 		offset_msg += 8;
-		for (int i = 0; i < count; i++) offset_msg += pageblock_offset(unenc_response + offset_msg);
+		for (int i = 0; i < count; i++) {
+			int step = pageblock_offset(unenc_response + offset_msg);
+			if (!step) return 0;
+			offset_msg += step;
+		}
 		offset_msg += richtext_offset(unenc_response + offset_msg);
 		break;
 	}
@@ -1226,7 +1057,11 @@ int messagemedia_offset(BYTE* unenc_response) {
 				int count = read_le(unenc_response + offset_msg + 4, 4);
 				offset_msg += 8;
 				int j;
-				for (j = 0; j < count; j++) offset_msg += pageblock_offset(unenc_response + offset_msg);
+				for (j = 0; j < count; j++) {
+					int step = pageblock_offset(unenc_response + offset_msg);
+					if (!step) return 0;
+					offset_msg += step;
+				}
 				count = read_le(unenc_response + offset_msg + 4, 4);
 				offset_msg += 8;
 				for (j = 0; j < count; j++) offset_msg += photo_offset(unenc_response + offset_msg);
@@ -1520,108 +1355,64 @@ int keybutrow_offset(BYTE* unenc_response) {
 	if (count <= 0 || count > 100) return offset_msg;
 	for (int i = 0; i < count; i++) {
 		int keybut_cons = read_le(unenc_response + offset_msg, 4);
-		offset_msg += 4;
+		int flags_keybut = read_le(unenc_response + offset_msg + 4, 4);
+		offset_msg += 8;
+		if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
 		switch (keybut_cons) {
 		case TL_KB_BUTTON:
 		case TL_KB_BUTTON_PHONE:
 		case TL_KB_BUTTON_GEO:
 		case TL_KB_BUTTON_GAME:
-		case TL_KB_BUTTON_BUY: {
-			int flags_kb = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_kb & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_KB_BUTTON_BUY:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			break;
-		}
 		case TL_KB_BUTTON_URL:
 		case TL_KB_BUTTON_CALLBACK:
 		case TL_KB_BUTTON_WEBVIEW:
 		case TL_KB_BUTTON_SIMPLE_WEBVIEW:
-		case TL_KB_BUTTON_COPY: {
-			int flags_kbc = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_kbc & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_KB_BUTTON_COPY:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			break;
-		}
-		case TL_KB_BUTTON_SWITCH_INLINE: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_KB_BUTTON_SWITCH_INLINE:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			if (flags_keybut & (1 << 1)) {
 				int count2 = read_le(unenc_response + offset_msg + 4, 4);
-				offset_msg += 8;
-				for (int j = 0; j < count2; j++) offset_msg += 4;
+				offset_msg += 8 + count2 * 4;
 			}
 			break;
-		}
-		case TL_KB_BUTTON_URL_AUTH: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_KB_BUTTON_URL_AUTH:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			if (flags_keybut & (1 << 0)) offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += 4;
 			break;
-		}
-		case TL_INPUT_KB_BUTTON_URL_AUTH: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_INPUT_KB_BUTTON_URL_AUTH:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			if (flags_keybut & (1 << 1)) offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += inputuser_offset(unenc_response + offset_msg);
 			break;
-		}
-		case TL_KB_BUTTON_POLL: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_KB_BUTTON_POLL:
 			if (flags_keybut & (1 << 0)) offset_msg += 4;
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			break;
-		}
-		case TL_INPUT_KB_BUTTON_USER: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_INPUT_KB_BUTTON_USER:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += inputuser_offset(unenc_response + offset_msg);
 			break;
-		}
-		case TL_KB_BUTTON_USER: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_KB_BUTTON_USER:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += 8;
 			break;
-		}
-		case TL_KB_BUTTON_REQUEST_PEER: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
+		case TL_KB_BUTTON_REQUEST_PEER:
+		case TL_INPUT_KB_BUTTON_REQUEST_PEER:
 			offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			offset_msg += 4;
 			offset_msg += requestpeertype_offset(unenc_response + offset_msg);
 			offset_msg += 4;
 			break;
-		}
-		case TL_INPUT_KB_BUTTON_REQUEST_PEER: {
-			int flags_keybut = read_le(unenc_response + offset_msg, 4);
-			offset_msg += 4;
-			if (flags_keybut & (1 << 10)) offset_msg += keyboardbuttonstyle_offset(unenc_response + offset_msg);
-			offset_msg += tlstr_len(unenc_response + offset_msg, true);
-			offset_msg += 4;
-			offset_msg += requestpeertype_offset(unenc_response + offset_msg);
-			offset_msg += 4;
-			break;
-		}
 		}
 	}
 	return offset_msg;
@@ -1770,6 +1561,26 @@ int stargift_offset(BYTE* message) {
 		offset_msg += 8;
 	}
 	return offset_msg;
+}
+
+int chattheme_offset(BYTE* buf) {
+	int cons = read_le(buf, 4);
+	int offset = 4;
+	if (cons == TL_CHAT_THEME) {
+		offset += tlstr_len(buf + offset, true);
+	} else if (cons == TL_CHAT_THEME_UNIQUE_GIFT) {
+		offset += stargift_offset(buf + offset);
+		int count = read_le(buf + offset + 4, 4);
+		offset += 8;
+		for (int i = 0; i < count; i++) {
+			int flags = read_le(buf + offset + 4, 4);
+			offset += 16;
+			if (flags & (1 << 3)) offset += 4;
+			if (flags & (1 << 0)) offset += 8 + read_le(buf + offset + 4, 4) * 4;
+			if (flags & (1 << 1)) offset += wallpaper_offset(buf + offset);
+		}
+	}
+	return offset;
 }
 
 int msgact_offset(BYTE* message) {
@@ -1943,7 +1754,7 @@ int msgact_offset(BYTE* message) {
 		offset_msg += 24;
 		break;
 	case TL_ACTION_SET_CHAT_THEME:
-		offset_msg += tlstr_len(message + offset_msg, true);
+		offset_msg += chattheme_offset(message + offset_msg);
 		break;
 	case TL_ACTION_WEBVIEW_DATA_SENT_ME: {
 		for (int i = 0; i < 2; i++) offset_msg += tlstr_len(message + offset_msg, true);
@@ -2108,10 +1919,10 @@ int sendmsgaction_offset(BYTE* message) {
 	int offset_msg = 4;
 	int cons = read_le(message, 4);
 	switch (cons) {
-	case TL_SEND_MSG_UPLOAD_VIDEO:
-	case TL_SEND_MSG_UPLOAD_AUDIO:
-	case TL_SEND_MSG_UPLOAD_PHOTO:
-	case TL_SEND_MSG_UPLOAD_ROUND:
+	case TL_SEND_MSG_UPLOAD_VIDEO_ACTION:
+	case TL_SEND_MSG_UPLOAD_AUDIO_ACTION:
+	case TL_SEND_MSG_UPLOAD_PHOTO_ACTION:
+	case TL_SEND_MSG_UPLOAD_ROUND_ACTION:
 	case TL_SEND_MSG_HISTORY_IMPORT:
 		offset_msg += 4;
 		break;
