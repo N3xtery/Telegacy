@@ -1,0 +1,13 @@
+/*
+!/src/
+!/include/
+!/res/
+!/help/
+!/langs/
+*.db
+!telegacy.dsw
+!telegacy.dsp
+!telegacy.nsi
+!README.md
+!.gitignore
+/res/resources.aps

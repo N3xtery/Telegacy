@@ -14,10 +14,10 @@ You should have received a copy of the GNU General Public License along with Tel
 
 int message_handler(bool to_front, BYTE* message, bool update_order, bool editing, bool rplhelper) {
 	int msg_cons = read_le(message, 4);
-	bool service = (msg_cons == 0xd3d28540) ? true : false;
+	bool service = (msg_cons == TL_MESSAGE_SERVICE) ? true : false;
 	int offset_msg = 4;
 	int flags_msg = read_le(message + offset_msg, 4);
-	if (msg_cons == 0x90a6ca84) {
+	if (msg_cons == TL_MESSAGE_EMPTY) {
 		offset_msg += 8;
 		if (flags_msg & (1 << 0)) offset_msg += 12;
 		return offset_msg;
@@ -33,30 +33,22 @@ int message_handler(bool to_front, BYTE* message, bool update_order, bool editin
 		offset_msg += 12;
 	}
 	if (flags_msg & (1 << 29)) offset_msg += 4;
+	if (flags_msg2 & (1 << 12)) offset_msg += tlstr_len(message + offset_msg, true);
 	offset_msg += 4;
 	BYTE* peer_id = &message[offset_msg];
 
 	Peer* peer = NULL;
-	int index = 0;
 	bool message_adding = (current_peer && memcmp(peer_id, current_peer->id, 8) == 0);
 	if (message_adding) peer = current_peer;
 	else for (int i = 0; i < peers_count; i++) if (memcmp(peers[i].id, peer_id, 8) == 0) {
 		peer = &peers[i];
-		index = i;
 		break;
 	}
 	int msg_id_int = read_le(msg_id, 4);
 	bool duplicate = (peer && msg_id_int <= peer->last_recv && !to_front);
 	if (!duplicate && !to_front && peer) peer->last_recv = msg_id_int;
 
-	if (!duplicate && update_order) {
-		char type = 0;
-		int peer_cons = read_le(message + offset_msg - 4, 4);
-		if (peer_cons == 0x36c6019a) type = 1;
-		else if (peer_cons == 0xa2a5371e) type = 2;
-		update_chats_order(message + offset_msg, msg_id, type);
-		peer = &peers[0];
-	}
+	int peer_cons = read_le(message + offset_msg - 4, 4);
 	offset_msg += 8;
 	if (flags_msg & (1 << 28)) offset_msg += 12;
 	BYTE* msgfwd = NULL;
@@ -65,7 +57,8 @@ int message_handler(bool to_front, BYTE* message, bool update_order, bool editin
 		offset_msg += msgfwd_offset(message + offset_msg);
 	}
 	if (flags_msg & (1 << 11)) offset_msg += 8;
-	if (!service && flags_msg2 & (1 << 0)) offset_msg += 8;
+	if (flags_msg2 & (1 << 0)) offset_msg += 8;
+	if (flags_msg2 & (1 << 19)) offset_msg += 12;
 	BYTE* msgrpl = NULL;
 	if (flags_msg & (1 << 3)) {
 		msgrpl = rplhelper ? NULL : &message[offset_msg];
@@ -75,32 +68,39 @@ int message_handler(bool to_front, BYTE* message, bool update_order, bool editin
 	offset_msg += 4;
 	BYTE* msg_bytes = message + offset_msg;
 
+	if (!duplicate && update_order) {
+		char type = 0;
+		if (peer_cons == TL_PEER_CHAT) type = 1;
+		else if (peer_cons == TL_PEER_CHANNEL) type = 2;
+		peer = update_chats_order(peer_id, msg_id, type, date);
+	}
 	if (service) {
 		int service_cons = read_le(message + offset_msg, 4);
-		if (!duplicate && service_cons == 0xaa786345 || service_cons == 0xb5a1ce5a || service_cons == 0x7fcb13a8 || service_cons == 0x95e3fbef) {
-			if (service_cons == 0xaa786345 && peer && peer->full && date > peer->theme_set_time) {
-				if (peer && peer->full && date > peer->theme_set_time) {
-					if (tlstr_len(message + offset_msg + 4, false) == 0) {
-						memset(peer->theme_id, 0, 8);
-						if (message_adding) apply_theme(0);
-					} else for (int i = 0; i < themes.size(); i++) {
-						if (memcmp(themes[i].emoji_id, message + offset_msg + 4, tlstr_len(message + offset_msg + 4, true)) == 0) {
+		if (!duplicate && peer) {
+			if (service_cons == TL_ACTION_SET_CHAT_THEME && peer->full && date > peer->theme_set_time) {
+				if (read_le(message + offset_msg + 4, 4) != TL_CHAT_THEME || tlstr_len(message + offset_msg + 8, false) == 0) {
+					memset(peer->theme_id, 0, 8);
+					if (message_adding) apply_theme(0);
+				} else {
+					int size = tlstr_len(message + offset_msg + 8, true);
+					for (int i = 0; i < themes.size(); i++) {
+						if (tlstr_len(themes[i].emoji_id, true) == size && memcmp(themes[i].emoji_id, message + offset_msg + 8, size) == 0) {
 							memcpy(peer->theme_id, themes[i].id, 8);
 							if (message_adding) apply_theme(i + 1);
 							break;
 						}
 					}
-					peer->theme_set_time = date;
 				}
-			} else if (service_cons == 0xb5a1ce5a && peer && date > peer->name_set_time) {
+				peer->theme_set_time = date;
+			} else if (service_cons == TL_ACTION_CHAT_EDIT_TITLE && date > peer->name_set_time) {
 				free(peer->name);
 				peer->name = read_string(message + offset_msg + 4, NULL);
 				peer->name_set_time = date;
-				update_name_in_list(index);
-			} else if (service_cons == 0x7fcb13a8 && peer && date > peer->pfp_set_time) {
+				update_name_in_list(peer - peers);
+			} else if (service_cons == TL_ACTION_CHAT_EDIT_PHOTO && date > peer->pfp_set_time) {
 				memcpy(peer->photo, message + offset_msg + 12, 8);
 				peer->pfp_set_time = date;
-			} else if (service_cons == 0x95e3fbef && peer && date > peer->pfp_set_time) {
+			} else if (service_cons == TL_ACTION_CHAT_DELETE_PHOTO && date > peer->pfp_set_time) {
 				memset(peer->photo, 0, 8);
 				peer->pfp_set_time = date;
 			} 
@@ -180,6 +180,10 @@ int message_handler(bool to_front, BYTE* message, bool update_order, bool editin
 		offset_msg += 8;
 	}
 	if (flags_msg2 & (1 << 5)) offset_msg += 4;
+	if (flags_msg2 & (1 << 6)) offset_msg += 8;
+	if (flags_msg2 & (1 << 7)) offset_msg += suggestedpost_offset(message + offset_msg);
+	if (flags_msg2 & (1 << 10)) offset_msg += 4;
+	if (flags_msg2 & (1 << 11)) offset_msg += tlstr_len(message + offset_msg, true);
 	if (message_adding)
 		message_adder(service, to_front, flags_msg, msg_id, msg_bytes, NULL, chat_member_id, &format_vecs[0], reactions, msgrpl, msgfwd, views, groupmed_end, footer, editing, date);
 	else if (!to_front && !duplicate && peer && !(flags_msg & (1 << 1)) && msg_id_int > peer->last_read_in && !editing && !rplhelper) new_msg_notification(peer, msg_bytes, groupmed_end);
@@ -284,7 +288,8 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 		msg = _wcsdup(service_str);
 	} else if (msg_bytes) msg_len += tlstr_to_str_len(msg_bytes);
 	int sender_len = header ? wcslen(sender) : 0;
-	int header_len = header ? (sender_len + ((current_peer->perm.cansendmsg || msg_len == 0) ? 2 : 3)) : 0;
+	bool channel_divider = current_peer->type == 2 && !current_peer->supergroup;
+	int header_len = header ? (sender_len + ((!channel_divider || msg_len == 0) ? 2 : 3)) : 0;
 	bool msghastext = !service && msg_bytes && tlstr_to_str_len(msg_bytes) > 0;
 	if (groupmed_end) msg_len += wcslen(last_tofront_sender) + 3;
 	msg_len += service ? 0 : header_len;
@@ -355,7 +360,7 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 		if (groupmed_end) {
 			written_groupmedend += riched_write(chat, last_tofront_sender);
 			written_groupmedend += riched_write(chat, L": ");
-			if (!current_peer->perm.cansendmsg && (documents.size() == 0 || documents[0].min > 0)) written_groupmedend += riched_write(chat, L"\n");
+			if (channel_divider && (documents.size() == 0 || documents[0].min > 0)) written_groupmedend += riched_write(chat, L"\n");
 			written_groupmedend++;
 			int deleted_wchars = 0;
 			for (int i = 0; i < wcslen(last_tofront_sender); i++) i = emoji_adder(i, last_tofront_sender, pos, 15, chat, &deleted_wchars);
@@ -373,7 +378,7 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 	int written = riched_write(chat, msg);
 	if (es) written += SendMessage(chat, EM_STREAMIN, SF_RTF | SF_UNICODE | SFF_SELECTION, (LPARAM)es);
 	bool added_doc = false, added_photo = false;
-	if (doc != NULL && read_le(doc, 4) == 0xdd570bd5 && (read_le(doc + 4, 4) & (1 << 0))) { // messageMediaDocument
+	if (doc != NULL && read_le(doc, 4) == TL_MEDIA_DOCUMENT && (read_le(doc + 4, 4) & (1 << 0))) { // messageMediaDocument
 		added_doc = true;
 		wchar_t duration_str[15] = {0};
 		bool voice = false, gif = false, round = false, sticker = false;
@@ -402,11 +407,11 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 			int att_count = read_le(doc + offset - 4, 4);
 			for (int i = 0; i < att_count; i++) {
 				int att_cons = read_le(doc + offset, 4);
-				if (att_cons == 0x15590068) document.filename = read_string(doc + offset + 4, NULL);
-				else if (att_cons == 0x9852f9c6 || att_cons == 0x43c57c48) {
+				if (att_cons == TL_ATT_FILENAME) document.filename = read_string(doc + offset + 4, NULL);
+				else if (att_cons == TL_ATT_AUDIO || att_cons == TL_ATT_VIDEO) {
 					int att_flags = read_le(doc + offset + 4, 4);
 					int duration;
-					if (att_cons == 0x9852f9c6) {
+					if (att_cons == TL_ATT_AUDIO) {
 						duration = read_le(doc + offset + 8, 4);
 						voice = (att_flags & (1 << 10)) ? true : false;
 					}
@@ -418,8 +423,8 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 					}
 					if (duration < 3600) swprintf(duration_str, L" (%02d:%02d)", duration / 60, duration % 60);
 					else swprintf(duration_str, L" (%02d:%02d:%02d)", duration / 3600, (duration / 60) % 60, duration % 60);
-				} else if (att_cons == 0x11b58939) gif = true;
-				else if (att_cons == 0x6319d612) sticker = true;
+				} else if (att_cons == TL_ATT_ANIMATED) gif = true;
+				else if (att_cons == TL_ATT_STICKER) sticker = true;
 				offset += docatt_offset(doc + offset);
 			}
 			if (document.filename == NULL) {
@@ -474,7 +479,7 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 			if (duration_str[0] == ' ') written += riched_write(chat, &duration_str[0]);
 			written += riched_write(chat, &size_str[0]);
 		}
-	} else if (doc != NULL && read_le(doc, 4) == 0x695150d7 && (read_le(doc + 4, 4) & (1 << 0))) {
+	} else if (doc != NULL && read_le(doc, 4) == TL_MEDIA_PHOTO && (read_le(doc + 4, 4) & (1 << 0))) {
 		added_doc = true;
 		HBITMAP hClone;
 		if (!same_photo) {
@@ -528,7 +533,7 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 					if (doc[offset + 5] == 254) offset -= 3;
 				} else if ((size > size_main || size == 'w') && size != 'i' && size != 'j') {
 					size_main = size;
-					if (photosize_cons == 0xfa3efb95) document.size = read_le(doc + offset + 20 + read_le(doc + offset + 20, 4) * 4, 4);
+					if (photosize_cons == TL_PHOTO_SIZE_PROGRESSIVE) document.size = read_le(doc + offset + 20 + read_le(doc + offset + 20, 4) * 4, 4);
 					else document.size = read_le(doc + offset + 16, 4);
 				}
 				offset += photo_video_size_offset(doc + offset, true, false, false);
@@ -609,7 +614,7 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 		if (es) replying_msg_id = ::replying_msg_id;
 		BYTE* quote_text = NULL;
 		BYTE* msgrpl_another_chat = NULL;
-		if (msgrpl) {
+		if (msgrpl && read_le(msgrpl, 4) != TL_REPLY_STORY_HEADER) {
 			int flags = read_le(msgrpl + 4, 4);
 			if (flags & (1 << 4)) replying_msg_id = read_le(msgrpl + 8, 4);
 			if (flags & (1 << 6)) {
@@ -773,7 +778,7 @@ void message_adder(bool service, bool to_front, int flags, BYTE* msg_id, BYTE* m
 		cf.dwMask = CFM_SIZE;
 		cf.yHeight = 160;
 		SendMessage(chat, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
-		if (current_peer->perm.cansendmsg) { // size of the divider between messages (is smaller in the chats you can type in)
+		if (!channel_divider) { // size of the divider between messages (is smaller in the chats you can type in)
 			SendMessage(chat, EM_SETSEL, cr_startmsg.cpMin + written - 1, cr_startmsg.cpMin + written);
 			cf.yHeight = 80;
 			SendMessage(chat, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);

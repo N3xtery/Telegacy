@@ -15,9 +15,9 @@ You should have received a copy of the GNU General Public License along with Tel
 void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement, int length) {
 	unsigned int constructor = read_le(unenc_response, 4);
 	switch (constructor) {
-	case 0x9ec20908: // new_session_created
+	case TL_NEW_SESSION_CREATED:
 		break;
-	case 0x347773c5: // pong
+	case TL_PONG: // pong
 		acknowledgement = false;
 		if (needtosetuplogin) {
 			wchar_t* winver = NULL;
@@ -70,9 +70,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			BYTE unenc_query[208];
 			BYTE enc_query[232];
 			internal_header(unenc_query, true);
-			write_le(unenc_query + 32, 0xda9b0d0d, 4);
-			write_le(unenc_query + 36, 196, 4);
-			write_le(unenc_query + 40, 0xc1cd5ea9, 4);
+			write_le(unenc_query + 32, TL_INVOKE_WITH_LAYER, 4);
+			write_le(unenc_query + 36, TL_LAYER, 4);
+			write_le(unenc_query + 40, TL_INIT_CONNECTION, 4);
 			memset(unenc_query + 44, 0, 4);
 			write_le(unenc_query + 48, 27752131, 4);
 			wchar_t pc_name[MAX_COMPUTERNAME_LENGTH + 1];
@@ -87,17 +87,17 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			write_string(unenc_query + offset + 12, L"tdesktop");
 			write_string(unenc_query + offset + 24, L"en");
 			if (qrCodeToken) {
-				write_le(unenc_query + offset + 28, 0x95ac5ce4, 4);
+				write_le(unenc_query + offset + 28, TL_AUTH_IMPORT_LOGIN_TOKEN, 4);
 				int token_len = tlstr_len(qrCodeToken, true);
 				memcpy(unenc_query + offset + 32, qrCodeToken, token_len);
 				offset += 32 + token_len;
 				free(qrCodeToken);
 				qrCodeToken = NULL;
 			} else {
-				write_le(unenc_query + offset + 28, 0xb7e085fe, 4);
+				write_le(unenc_query + offset + 28, TL_AUTH_EXPORT_LOGIN_TOKEN, 4);
 				write_le(unenc_query + offset + 32, 27752131, 4);
 				write_string(unenc_query + offset + 36, L"f60c7955c55ad59d438d007f1fd59c0d");
-				write_le(unenc_query + offset + 72, 0x1cb5c415, 4);
+				write_le(unenc_query + offset + 72, TL_VECTOR, 4);
 				memset(unenc_query + offset + 76, 0, 4);
 				offset += 80;
 				place_dialog_center(current_dialog, false);
@@ -113,20 +113,20 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			needtosetuplogin = false;
 		}
 		break;
-	case 0xcc1a241e: { // config
+	case TL_CONFIG:
 		save_dcs(unenc_response + 28, unenc_response + 20);
 		break;
-	}
-	case 0x5e002502: { // auth.sentCode
+	case TL_AUTH_SENT_CODE: { // auth.sentCode
 		if (phone_code_hash != NULL) free(phone_code_hash);
 		phone_code_hash = (BYTE*)malloc(20);
-		memcpy(phone_code_hash, unenc_response + 16, 20);
+		int hash_offset = 8 + sentcodetype_offset(unenc_response + 8);
+		memcpy(phone_code_hash, unenc_response + hash_offset, 20);
 		EnableWindow(hCode, TRUE);
 		EnableWindow(hCodeBtn, TRUE);
 		SetFocus(hCode);
 		break;
 	}
-	case 0x957b50fb: { // account.password
+	case TL_ACCOUNT_PASSWORD: { // account.password
 		int flags = read_le(unenc_response + 4, 4);
 		if (flags & (1 << 2)) {
 			if (hint_needed) {
@@ -148,9 +148,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			} else {
 				if (!(flags & (1 << 3))) EnableWindow(h2FAHint, FALSE);
 				int wpassword_len = GetWindowTextLength(h2FA);
-				wchar_t wpassword[64];
+				wchar_t wpassword[256];
 				GetWindowText(h2FA, wpassword, wpassword_len + 1);
-				BYTE u8password[260];
+				BYTE u8password[777];
 				write_string(u8password, wpassword);
 				BYTE* password = &u8password[u8password[0] == 254 ? 4 : 1];
 				int password_len = tlstr_len(u8password, false);
@@ -185,7 +185,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				mp_read_unsigned_bin(&g_b, unenc_response + offset + 4, g_b_size);
 				offset += 4 + g_b_size + (4 - (g_b_size + 4) % 4) % 4;
 
-				BYTE buf[640] = {0};
+				BYTE buf[1280] = {0};
 				unsigned out;
 				mp_to_ubin(&p, buf + 256 - p_size, p_size, &out);
 				mp_to_ubin(&g, buf + 512 - g_size, g_size, &out);
@@ -254,7 +254,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				sha256_process(&md, buf, s_a_size);
 				sha256_done(&md, buf + 608);
 
-				memset(buf, 0, 512);
+				memset(buf, 0, 608);
+				memset(buf + 640, 0, 640);
 				sha256_init(&md);
 				sha256_process(&md, p_bytes, p_size);
 				sha256_done(&md, buf);
@@ -280,8 +281,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				BYTE enc_query[392];
 				internal_header(buf, true);
 				write_le(buf + 28, 312, 4);
-				write_le(buf + 32, 0xd18b4d16, 4);
-				write_le(buf + 36, 0xd27ff082, 4);
+				write_le(buf + 32, TL_AUTH_CHECK_PASSWORD, 4);
+				write_le(buf + 36, TL_INPUT_CHECK_PASSWORD_SRP, 4);
 				memcpy(buf + 40, unenc_response + offset, 8);
 				memset(buf + 48, 0, 296);
 				buf[48] = 254;
@@ -297,10 +298,10 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0x390d5c5e: // auth.loginTokenSuccess
+	case TL_AUTH_LOGIN_TOKEN_SUCCESS: // auth.loginTokenSuccess
 		response_handler(dcInfo, unenc_response + 4, false, length - 4);
 		break;
-	case 0x2ea2c0d4: { // auth.authorization
+	case TL_AUTH_AUTHORIZATION: { // auth.authorization
 		if (!dcInfo->authorized) {
 			if (dcInfo == &dcInfoMain) {
 				free(phone_number_bytes);
@@ -359,16 +360,16 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0xb434e2b8: { // auth.exportedAuthorization
+	case TL_AUTH_EXPORTED_AUTHORIZATION: { // auth.exportedAuthorization
 		for (std::list<DCInfo>::iterator it = active_dcs.begin(); it != active_dcs.end(); it++) {
 			DCInfo* active_dc = &(*it);
 			if (memcmp(active_dc->future_salt, last_rpcresult_msgid, 8) == 0) {
 				BYTE unenc_query[320];
 				BYTE enc_query[344];
 				internal_header(active_dc, unenc_query, true);
-				write_le(unenc_query + 32, 0xda9b0d0d, 4);
-				write_le(unenc_query + 36, 196, 4);
-				write_le(unenc_query + 40, 0xc1cd5ea9, 4);
+				write_le(unenc_query + 32, TL_INVOKE_WITH_LAYER, 4);
+				write_le(unenc_query + 36, TL_LAYER, 4);
+				write_le(unenc_query + 40, TL_INIT_CONNECTION, 4);
 				memset(unenc_query + 44, 0, 4);
 				write_le(unenc_query + 48, 27752131, 4);
 				write_string(unenc_query + 52, L"com");
@@ -377,7 +378,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				write_string(unenc_query + 68, L"en");
 				write_string(unenc_query + 72, L"tdesktop");
 				write_string(unenc_query + 84, L"en");
-				write_le(unenc_query + 88, 0xa57a7dad, 4);
+				write_le(unenc_query + 88, TL_AUTH_IMPORT_AUTHORIZATION, 4);
 				memcpy(unenc_query + 92, unenc_response + 4, 8 + tlstr_len(unenc_response + 12, true));
 				int offset = 100 + tlstr_len(unenc_response + 12, true);
 				write_le(unenc_query + 28, offset - 32, 4);
@@ -394,18 +395,18 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0xc3a2835f: { // auth.loggedOut
+	case TL_AUTH_LOGGED_OUT: { // auth.loggedOut
 		acknowledgement = false;
 		logout_cleanup();
 		break;
 	}
-	case 0xedab447b: { // bad_server_salt
+	case TL_BAD_SERVER_SALT: { // bad_server_salt
 		memcpy(dcInfo->server_salt, unenc_response + 20, 8);
 		get_future_salt(dcInfo);
 		acknowledgement = false;
 		break;
 	}
-	case 0xa7eff811: { // bad_msg_notification
+	case TL_BAD_MSG_NOTIFICATION: { // bad_msg_notification
 		int error_code = read_le(unenc_response + 16, 4);
 		wchar_t error_message[30];
 		get_lang_string("e_c", lang_str, NULL);
@@ -418,7 +419,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		acknowledgement = false;
 		break;				 
 	}
-	case 0x73f1f8dc: { // msg_container
+	case TL_MSG_CONTAINER: { // msg_container
 		int msg_count = read_le(unenc_response + 4, 4);
 		int pos = 8;
 		for (int i = 0; i < msg_count; i++) {
@@ -431,7 +432,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		acknowledgement = false;
 		break;
 	}
-	case 0xf35c6d01: { // rpc_result
+	case TL_RPC_RESULT: { // rpc_result
 		if (memcmp(last_rpcresult_msgid, unenc_response + 4, 8) == 0) break;
 		memcpy(last_rpcresult_msgid, unenc_response + 4, 8);
 		response_handler(dcInfo, unenc_response + 12, false, length - 12);
@@ -439,7 +440,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		if (!dcInfo->dc) acknowledgement = false;
 		break;
 	}
-	case 0x2144ca19: { // rpc_error
+	case TL_RPC_ERROR: { // rpc_error
 		int error_code = read_le(unenc_response + 4, 4);
 		wchar_t error_message[50];
 		read_string(unenc_response + 8, error_message);
@@ -589,7 +590,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0x68e9916: { // auth.loginTokenMigrateTo
+	case TL_AUTH_LOGIN_TOKEN_MIGRATE_TO: { // auth.loginTokenMigrateTo
 		ShowWindow(current_dialog, SW_HIDE);
 		get_lang_string("a_ddc", lang_str, NULL);
 		SetWindowText(infoLabel, lang_str);
@@ -608,7 +609,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		SendMessage(current_dialog, WM_INITDIALOG, 0, 10);
 		break;
 	}
-	case 0x3072cfa1: { // gzip_packed
+	case TL_GZIP_PACKED: { // gzip_packed
 		int str_len = tlstr_len(unenc_response + 4, false) - 10;
 		int str_start = (str_len >= 244 ? 4 : 1) + 14;
 		unsigned int out_len;
@@ -618,7 +619,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		free(out_data);
 		break;			 
 	}
-	case 0xae500895: { // future_salts
+	case TL_FUTURE_SALTS: { // future_salts
 		if (closed_logged_out) return;
 		if (dcInfo == &dcInfoMain && read_le(dcInfo->future_salt, 8) == 0) {
 			update_own_status(true);
@@ -676,6 +677,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					fread(&peer->online, 4, 1, f);
 					fread(peer->photo, 1, 8, f);
 					fread(&peer->photo_dc, 4, 1, f);
+					fread(&peer->last_msg_date, 4, 1, f);
 					fread(&peer->last_read_out, 4, 1, f);
 					fread(&peer->unread_msgs_count, 4, 1, f);
 					fread(&peer->mute_until, 4, 1, f);
@@ -683,6 +685,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					fread(&peer->amadmin, 1, 1, f);
 					fread(&peer->full, 1, 1, f);
 					fread(&peer->type, 1, 1, f);
+					fread(&peer->supergroup, 1, 1, f);
 					if (peer->type != 0) {
 						fread(&peer->name_set_time, 4, 1, f);
 						fread(&peer->pfp_set_time, 4, 1, f);
@@ -812,7 +815,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					internal_header(unenc_query, true);
 					memcpy(difference_msg_id, unenc_query + 16, 8);
 					write_le(unenc_query + 28, 20, 4);
-					write_le(unenc_query + 32, 0x19c2f763, 4);
+					write_le(unenc_query + 32, TL_UPDATES_GET_DIFFERENCE, 4);
 					memset(unenc_query + 36, 0, 4);
 					write_le(unenc_query + 40, pts, 4);
 					write_le(unenc_query + 44, date, 4);
@@ -829,10 +832,10 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				BYTE enc_query[88];
 				internal_header(unenc_query, true);
 				write_le(unenc_query + 28, 16, 4);
-				write_le(unenc_query + 32, 0xd91a548, 4);
-				write_le(unenc_query + 36, 0x1cb5c415, 4);
+				write_le(unenc_query + 32, TL_USERS_GET_USERS, 4);
+				write_le(unenc_query + 36, TL_VECTOR, 4);
 				write_le(unenc_query + 40, 1, 4);
-				write_le(unenc_query + 44, 0xf7c1b13f, 4);
+				write_le(unenc_query + 44, TL_INPUT_USER_SELF, 4);
 				fortuna_read(unenc_query + 48, 16, &prng);
 				convert_message(unenc_query, enc_query, 64, 0);
 				send_query(enc_query, 88);
@@ -844,7 +847,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				BYTE enc_query[88];
 				internal_header(unenc_query, true);
 				write_le(unenc_query + 28, 8, 4);
-				write_le(unenc_query + 32, 0x18dea0ac, 4);
+				write_le(unenc_query + 32, TL_MESSAGES_GET_AVAILABLE_REACTIONS, 4);
 				write_le(unenc_query + 36, reaction_hash, 4);
 				fortuna_read(unenc_query + 40, 24, &prng);
 				convert_message(unenc_query, enc_query, 64, 0);
@@ -853,7 +856,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				// account.getChatThemes
 				internal_header(unenc_query, true);
 				write_le(unenc_query + 28, 12, 4);
-				write_le(unenc_query + 32, 0xd638de89, 4);
+				write_le(unenc_query + 32, TL_ACCOUNT_GET_CHAT_THEMES, 4);
 				write_le(unenc_query + 36, theme_hash, 8);
 				fortuna_read(unenc_query + 48, 16, &prng);
 				convert_message(unenc_query, enc_query, 64, 0);
@@ -863,8 +866,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					// account.getNotifySettings
 					internal_header(unenc_query, true);
 					write_le(unenc_query + 28, 8, 4);
-					write_le(unenc_query + 32, 0x12b3ad31, 4);
-					write_le(unenc_query + 36, 0x193b4417, 4);
+					write_le(unenc_query + 32, TL_ACCOUNT_GET_NOTIFY_SETTINGS, 4);
+					write_le(unenc_query + 36, TL_INPUT_NOTIFY_USERS, 4);
 					fortuna_read(unenc_query + 40, 24, &prng);
 					convert_message(unenc_query, enc_query, 64, 0);
 					send_query(enc_query, 88);
@@ -889,7 +892,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;		 
 	}
-	case 0x99622c0c: { // peerNotifySettings
+	case TL_PEER_NOTIFY_SETTINGS: { // peerNotifySettings
 		int type = -1;
 		if (muted_types[0] == -1) type = 0;
 		else if (muted_types[1] == -1) type = 1;
@@ -907,8 +910,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				BYTE enc_query[88];
 				internal_header(unenc_query, true);
 				write_le(unenc_query + 28, 8, 4);
-				write_le(unenc_query + 32, 0x12b3ad31, 4);
-				write_le(unenc_query + 36, type == 0 ? 0x4a95e84e : 0xb1db7c7e, 4);
+				write_le(unenc_query + 32, TL_ACCOUNT_GET_NOTIFY_SETTINGS, 4);
+				write_le(unenc_query + 36, type == 0 ? TL_INPUT_NOTIFY_CHATS : TL_INPUT_NOTIFY_BROADCASTS, 4);
 				fortuna_read(unenc_query + 40, 24, &prng);
 				convert_message(unenc_query, enc_query, 64, 0);
 				send_query(enc_query, 88);
@@ -916,13 +919,13 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0xbc799737: // boolFalse
-	case 0x997275b5: { // boolTrue
+	case TL_BOOL_FALSE: // boolFalse
+	case TL_BOOL_TRUE: { // boolTrue
 		for (int i = 0; i < uploadEvents.size(); i++) if (memcmp(uploadEvents[i]->lastId, last_rpcresult_msgid, 8) == 0) SetEvent(uploadEvents[i]->event);
 		if (memcmp(handle_msgid, last_rpcresult_msgid, 8) == 0) {
 			for (int i = 0; i < peers_count; i++) {
 				if (memcmp(dlg_peer.id, peers[i].id, 8) == 0) {
-					if (constructor == 0x997275b5) {
+					if (constructor == TL_BOOL_TRUE) {
 						if (peers[i].handle) free(peers[i].handle);
 						peers[i].handle = dlg_peer.handle;
 					} else free(dlg_peer.handle);
@@ -932,19 +935,19 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0xa56c2a3e: { // updates.State
-		update_pts(read_le(unenc_response + 4, 4));
+	case TL_UPDATES_STATE: { // updates.State
+		pts = read_le(unenc_response + 4, 4);
 		qts = read_le(unenc_response + 8, 4);
 		date = read_le(unenc_response + 12, 4);
 		break;
 	}
-	case 0xa8fb1981: // updates.differenceSlice
-	case 0x2064674e: // updates.channelDifference
-	case 0xf49ca0: { // updates.difference
+	case TL_UPDATES_DIFFERENCE_SLICE: // updates.differenceSlice
+	case TL_UPDATES_CHANNEL_DIFFERENCE: // updates.channelDifference
+	case TL_UPDATES_DIFFERENCE: { // updates.difference
 		if (dcInfo != &dcInfoMain) break;
 		int offset = 4;
 		Peer* channel = NULL;
-		if (constructor == 0x2064674e) {
+		if (constructor == TL_UPDATES_CHANNEL_DIFFERENCE) {
 			for (int i = 0; i < peers_count; i++) {
 				if (peers[i].type == 2 && memcmp(last_rpcresult_msgid, peers[i].channel_msg_id, 8) == 0) {
 					channel = &peers[i];
@@ -953,7 +956,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			}
 			if (!channel) break;
 			int flags = read_le(unenc_response + offset, 4);
-			channel->channel_pts = read_le(unenc_response + offset + 4, 4);
+			update_channel_pts(channel, read_le(unenc_response + offset + 4, 4));
 			offset += 8;
 			if (flags & (1 << 1)) {
 				if (channel == current_peer) {
@@ -962,6 +965,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				}
 				offset += 4;
 			}
+			memset(channel->channel_msg_id, 0, 8);
 			if (!(flags & (1 << 0))) get_channel_difference(channel);
 		}
 		int msg_count = read_le(unenc_response + offset + 4, 4);
@@ -969,18 +973,18 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		for (int i = 0; i < msg_count; i++) offset += message_handler(false, unenc_response + offset, true, false, false);
 		offset += 8;
 		for (i = offset; i < length - 40;) i += update_handler(unenc_response + i);
-		if (constructor != 0x2064674e) {
+		if (constructor != TL_UPDATES_CHANNEL_DIFFERENCE) {
 			update_pts(read_le(unenc_response + length - 20, 4));
 			qts = read_le(unenc_response + length - 16, 4);
 			date = read_le(unenc_response + length - 12, 4);
 		}
-		if (constructor == 0xa8fb1981) {
+		if (constructor == TL_UPDATES_DIFFERENCE_SLICE) {
 			BYTE unenc_query[64];
 			BYTE enc_query[88];
 			internal_header(unenc_query, true);
 			memcpy(difference_msg_id, unenc_query + 16, 8);
 			write_le(unenc_query + 28, 20, 4);
-			write_le(unenc_query + 32, 0x19c2f763, 4);
+			write_le(unenc_query + 32, TL_UPDATES_GET_DIFFERENCE, 4);
 			memset(unenc_query + 36, 0, 4);
 			write_le(unenc_query + 40, pts, 4);
 			write_le(unenc_query + 44, date, 4);
@@ -989,10 +993,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			convert_message(unenc_query, enc_query, 64, 0);
 			send_query(enc_query, 88);
 		}
-		if (channel) memset(msg_count ? peers[0].channel_msg_id : channel->channel_msg_id, 0, 8);
 		break;
 	}
-	case 0xa4bcc6fe: { // updates.channelDifferenceTooLong
+	case TL_UPDATES_CHANNEL_DIFFERENCE_TOO_LONG: { // updates.channelDifferenceTooLong
 		for (int i = 0; i < peers_count; i++) {
 			if (peers[i].type == 2 && memcmp(last_rpcresult_msgid, peers[i].channel_msg_id, 8) == 0) {
 				int flags1 = read_le(unenc_response + 4, 4);
@@ -1004,12 +1007,12 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				offset += 4;
 				int unread_count_old = peers[i].unread_msgs_count;
 				peers[i].unread_msgs_count = read_le(unenc_response + offset, 4);
-				offset += 12;
+				offset += 16;
 				apply_notifysettings(unenc_response + offset, &peers[i].mute_until, read_le(peers[i].id, 8));				
 				if (unread_count_old != peers[i].unread_msgs_count && !peers[i].mute_until && !muted_types[peers[i].type]) update_total_unread_msgs_count(peers[i].unread_msgs_count - unread_count_old);
 				if (flags & (1 << 0)) {
 					offset += peernotifyset_offset(unenc_response + offset);
-					peers[i].channel_pts = read_le(unenc_response + offset, 4);
+					update_channel_pts(&peers[i], read_le(unenc_response + offset, 4));
 				}
 				memset(peers[i].channel_msg_id, 0, 8);
 				break;
@@ -1017,9 +1020,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0x5d75a138: // updates.differenceEmpty
+	case TL_UPDATES_DIFFERENCE_EMPTY: // updates.differenceEmpty
 		break;
-	case 0x3e11affb: { // updates.channelDifferenceEmpty
+	case TL_UPDATES_CHANNEL_DIFFERENCE_EMPTY: { // updates.channelDifferenceEmpty
 		for (int i = 0; i < peers_count; i++) {
 			if (peers[i].type == 2 && memcmp(last_rpcresult_msgid, peers[i].channel_msg_id, 8) == 0) {
 				memset(peers[i].channel_msg_id, 0, 8);
@@ -1028,21 +1031,20 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0x725b04c3: // updatesCombined
-	case 0x74ae4240: { // updates
+	case TL_UPDATES_COMBINED: // updatesCombined
+	case TL_UPDATES: { // updates
 		if (dcInfo == &dcInfoMain) for (int i = 12; i < length;) i += update_handler(unenc_response + i);
 		break;
 	}
-	case 0x78d4dec1: { // updateShort
+	case TL_UPDATE_SHORT: { // updateShort
 		if (dcInfo == &dcInfoMain) update_handler(unenc_response + 4);
 		break;		 
 	}
-	case 0x313bc7f8: // updateShortMessage
-	case 0x4d6deea5: { // updateShortChatMessage
-		if (peers_count == 0 || dcInfo != &dcInfoMain) break;
-		bool chatMsg = (constructor == 0x4d6deea5) ? true : false;
+	case TL_UPDATE_SHORT_MESSAGE: // updateShortMessage
+	case TL_UPDATE_SHORT_CHAT_MESSAGE: { // updateShortChatMessage
+		if (!peers || dcInfo != &dcInfoMain) break;
+		bool chatMsg = (constructor == TL_UPDATE_SHORT_CHAT_MESSAGE) ? true : false;
 		int offset = chatMsg ? 8 : 0;
-		update_chats_order(unenc_response + 12 + offset, unenc_response + 8, chatMsg ? 1 : 0);
 		int flags = read_le(unenc_response + 4, 4);
 		BYTE* msg_bytes = &unenc_response[20 + offset];
 		bool message_adding = (current_peer && memcmp(unenc_response + 12 + offset, current_peer->id, 8) == 0);
@@ -1050,6 +1052,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		update_pts(read_le(unenc_response + offset, 4));
 		offset += 8;
 		date = read_le(unenc_response + offset, 4);
+		Peer* peer = update_chats_order(unenc_response + 12 + (chatMsg ? 8 : 0), unenc_response + 8, chatMsg ? 1 : 0, date);
 		if (message_adding) {
 			offset += 4;
 			BYTE* msgfwd = NULL;
@@ -1070,16 +1073,14 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				for (int i = 0; i < count; i++) offset += msgent_offset(unenc_response + offset, &format_vecs[0]);
 			}
 			message_adder(false, false, flags, unenc_response + 8, msg_bytes, NULL, unenc_response + 12, &format_vecs[0], NULL, msgrpl, msgfwd, NULL, false, true, false, date);
-		} else if (!(flags & (1 << 1))) {
-			for (int i = 0; i < peers_count; i++) if (memcmp(peers[i].id, msg_bytes - 8, 8) == 0) {
-				int msg_id_int = read_le(unenc_response + 8, 4);
-				if (msg_id_int > peers[i].last_read_in) new_msg_notification(&peers[i], msg_bytes, false);
-				break;
-			}
+		} else if (peer && !(flags & (1 << 1))) {
+			int msg_id_int = read_le(unenc_response + 8, 4);
+			if (msg_id_int > peer->last_read_in) new_msg_notification(peer, msg_bytes, false);
+			break;
 		}
 		break;			 
 	}
-	case 0x9015e101: { // updateShortSentMessage
+	case TL_UPDATE_SHORT_SENT_MESSAGE: { // updateShortSentMessage
 		if (dcInfo != &dcInfoMain) break;
 		for (int i = messages.size() - 1; i >= 0; i--) {
 			Message message = messages[i];
@@ -1101,30 +1102,30 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		date = read_le(unenc_response + 20, 4);
 		break;
 	}
-	case 0xe317af7e: // updatesTooLong
+	case TL_UPDATES_TOO_LONG: // updatesTooLong
 		break;
-	case 0x84d19185: // messages.affectedMessages
+	case TL_MESSAGES_AFFECTED_MESSAGES: // messages.affectedMessages
 		break;
-	case 0x71e094f3: // messages.dialogsSlice
+	case TL_MESSAGES_DIALOGS_SLICE: // messages.dialogsSlice
 		total_peers_count = read_le(unenc_response + 4, 4);
-		write_le(unenc_response + 4, 0x15ba6c40, 4);
+		write_le(unenc_response + 4, TL_MESSAGES_DIALOGS, 4);
 		response_handler(dcInfo, unenc_response + 4, false, length-4);
 		break;
-	case 0xf0e3e596: // messages.dialogsNotModified
+	case TL_MESSAGES_DIALOGS_NOT_MODIFIED: // messages.dialogsNotModified
 		break;
-	case 0x15ba6c40: { // messages.dialogs
+	case TL_MESSAGES_DIALOGS: { // messages.dialogs
 		if (!read_le(dcInfo->future_salt, 8)) break;
 		if (!read_le(unenc_response + 8, 4)) {
 			get_folders();
 			break;
 		}
 		BYTE dialog_cons[4], message_cons[8], user_cons[4], group_cons[4], channel_cons[4];
-		write_le(dialog_cons, 0xd58a08c6, 4);
-		write_le(message_cons, 0x96fdbbe9, 4);
-		write_le(message_cons + 4, 0xd3d28540, 4);
-		write_le(user_cons, 0x4b46c37e, 4);
-		write_le(group_cons, 0x41cbf256, 4);
-		write_le(channel_cons, 0xe00998b7, 4);
+		write_le(dialog_cons, TL_DIALOG, 4);
+		write_le(message_cons, TL_MESSAGE, 4);
+		write_le(message_cons + 4, TL_MESSAGE_SERVICE, 4);
+		write_le(user_cons, TL_USER, 4);
+		write_le(group_cons, TL_CHAT, 4);
+		write_le(channel_cons, TL_CHANNEL, 4);
 		int offset = 0, offset_msg = 0, offset_user = 0, offset_group = 0, offset_channel = 0;
 
 		offset_msg = array_find(unenc_response, message_cons, 4, 2);
@@ -1162,6 +1163,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			} else offset_msg += 8;
 			if (flags_msg & (1 << 8)) offset_msg += 12;
 			if (flags_msg & (1 << 29)) offset_msg += 4;
+			if (flags2_msg & (1 << 12)) offset_msg += tlstr_len(unenc_response + offset_msg, true);
 			memcpy(peers[i].id, unenc_response + offset_msg + 4, 8);
 			if (peers_count < total_peers_count) {
 				int offset_msg2 = offset_msg + 12;
@@ -1169,6 +1171,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				if (flags_msg & (1 << 2)) offset_msg2 += msgfwd_offset(unenc_response + offset_msg2);
 				if (flags_msg & (1 << 11)) offset_msg2 += 8;
 				if (flags2_msg & (1 << 0)) offset_msg2 += 8;
+				if (flags2_msg & (1 << 19)) offset_msg2 += 12;
 				if (flags_msg & (1 << 3)) offset_msg2 += msgrpl_offset(unenc_response + offset_msg2);
 				int date = read_le(unenc_response + offset_msg2, 4);
 				if (date < get_dialogs_lowest_date) get_dialogs_lowest_date = date;
@@ -1178,34 +1181,33 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			int flags = read_le(unenc_response + offset_dlg, 4);
 			if (flags & (1 << 2)) {
 				pinned_peers_count++;
-				if (pinned_peers_ids) pinned_peers_ids = (BYTE*)malloc(pinned_peers_count * 8);
-				else pinned_peers_ids = (BYTE*)realloc(pinned_peers_ids, pinned_peers_count * 8);
+				pinned_peers_ids = (BYTE*)realloc(pinned_peers_ids, pinned_peers_count * 8);
 				memcpy(pinned_peers_ids + (pinned_peers_count-1)*8, unenc_response + offset_dlg + 8, 8);
 			}
 			peers[i].last_read_in = read_le(unenc_response + offset_dlg + 20, 4);
 			peers[i].last_read_out = read_le(unenc_response + offset_dlg + 24, 4);
 			peers[i].unread_msgs_count = read_le(unenc_response + offset_dlg + 28, 4);
-			apply_notifysettings(unenc_response + offset_dlg + 40, &peers[i].mute_until, read_le(peers[i].id, 8));
+			apply_notifysettings(unenc_response + offset_dlg + 44, &peers[i].mute_until, read_le(peers[i].id, 8));
 			
 			switch (read_le(unenc_response + offset_msg, 4)) {
-			case 0x59511722: {
+			case TL_PEER_USER: {
 				if (offset_user == 0) offset_user = offset_msg + array_find(unenc_response + offset_msg, user_cons, 4, 1);
 				peers[i].type = 0;
 				set_peer_info(unenc_response + offset_user + array_find(unenc_response + offset_user, peers[i].id, 8, 1) - 12, &peers[i], false);
 				break;
 			}
-			case 0x36c6019a: {
+			case TL_PEER_CHAT: {
 				if (offset_group == 0) offset_group = offset_msg + array_find(unenc_response + offset_msg, group_cons, 4, 1);
 				peers[i].type = 1;
 				set_peer_info(unenc_response + offset_group + array_find(unenc_response + offset_group, peers[i].id, 8, 1) - 8, &peers[i], false);
 				break;
 			}
-			case 0xa2a5371e: {
+			case TL_PEER_CHANNEL: {
 				if (offset_channel == 0) offset_channel = offset_msg + array_find(unenc_response + offset_msg, channel_cons, 4, 1);
 				peers[i].type = 2;
 				set_peer_info(unenc_response + offset_channel + array_find(unenc_response + offset_channel, peers[i].id, 8, 1) - 12, &peers[i], false);
 				if (flags & (1 << 0)) {
-					offset_dlg += 40 + peernotifyset_offset(unenc_response + offset_dlg + 40);
+					offset_dlg += 44 + peernotifyset_offset(unenc_response + offset_dlg + 44);
 					peers[i].channel_pts = read_le(unenc_response + offset_dlg, 4);
 				}
 				break;
@@ -1244,7 +1246,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		else get_folders();
 		break;			 
 	}
-	case 0x2ad93719: { // messages.dialogFilters (folders)
+	case TL_MESSAGES_DIALOG_FILTERS: { // messages.dialogFilters (folders)
 		if (peers_count == 0) break;
 		folders_count = read_le(unenc_response + 12, 4);
 		if (folders_count > 1) {
@@ -1253,29 +1255,30 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			current_folder = &folders[0];
 			int offset = 24;
 
-			BYTE folder_cons[4];
-			write_le(folder_cons, 0xaa472651, 4);
+			BYTE folder_cons[8];
+			write_le(folder_cons, TL_DIALOG_FILTER, 4);
+			write_le(folder_cons + 4, TL_DIALOG_FILTER_CHATLIST, 4);
 
 			for (int i = 1; i < folders_count; i++) {
 				offset += folder_handler(unenc_response + offset, &folders[i], i, false);
-				if (i != folders_count-1) offset += array_find(unenc_response + offset, folder_cons, 4, 1) + 4;
+				if (i != folders_count-1) offset += array_find(unenc_response + offset, folder_cons, 4, 2) + 4;
 			}
 		}
 		show_main();
 		break;
 	}
-	case 0x1cb5c415: { // vector
+	case TL_VECTOR: { // vector
 		unsigned int vec_constructor = read_le(unenc_response + 8, 4);
 		switch (vec_constructor) {
-		case 0xa384b779: // received messages ack
+		case TL_RECEIVED_NOTIFY_MESSAGE: // received messages ack
 			break;
-		case 0x4b46c37e: // user (myself)
+		case TL_USER: // user (myself)
 			myself.type = 0;
 			myself.online = -2;
 			set_peer_info(unenc_response + 8, &myself, false);
 			get_full_peer(&myself);
 			break;
-		case 0x8fd4c4d8: { // document (custom emojis)
+		case TL_DOCUMENT: { // document (custom emojis)
 			int offset = 8;
 			int count = read_le(unenc_response + 4, 4);
 			for (int i = 0; i < count; i++) {
@@ -1300,9 +1303,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0x4b46c37e: // user
+	case TL_USER: // user
 		break;
-	case 0x3b6d152e: { // users.userFull
+	case TL_USERS_USER_FULL: { // users.userFull
 		for (int i = -1; i < peers_count; i++) {
 			Peer* peer = (i == -1) ? &myself : &peers[i];
 			if (memcmp(peer->id, unenc_response + 16, 8) == 0) {
@@ -1321,9 +1324,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				if (peerset_flags & (1 << 13)) offset += tlstr_len(unenc_response + offset + 8, true) + 8;
 				if (peerset_flags & (1 << 14)) offset += 8;
 				if (peerset_flags & (1 << 15)) offset += tlstr_len(unenc_response + offset, true);
-				if (peerset_flags & (1 << 16)) offset += tlstr_len(unenc_response + offset + 8, true) + 8;
+				if (peerset_flags & (1 << 16)) offset += tlstr_len(unenc_response + offset, true);
 				if (peerset_flags & (1 << 17)) offset += 4;
-				if (peerset_flags & (1 << 18)) offset += 8;
+				if (peerset_flags & (1 << 18)) offset += 4;
 				if (flags & (1 << 21)) offset += photo_offset(unenc_response + offset);
 				if (flags & (1 << 2)) {
 					memcpy(peer->photo, unenc_response + offset + 8, 8);
@@ -1337,31 +1340,23 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				offset += 4;
 				if (flags & (1 << 11)) offset += 4;
 				if (flags & (1 << 14)) offset += 4;
+				memset(peer->theme_id, 0, 8);
 				if (flags & (1 << 15)) {
-					for (int j = 0; j < themes.size(); j++) {
-						if (memcmp(themes[j].emoji_id, unenc_response + offset, tlstr_len(unenc_response + offset, true)) == 0) {
-							memcpy(peer->theme_id, themes[j].id, 8);
-							break;
+					if (read_le(unenc_response + offset, 4) == TL_CHAT_THEME) {
+						int size = tlstr_len(unenc_response + offset + 4, true);
+						for (int j = 0; j < themes.size(); j++) {
+							if (tlstr_len(themes[j].emoji_id, true) == size && memcmp(themes[j].emoji_id, unenc_response + offset + 4, size) == 0) {
+								memcpy(peer->theme_id, themes[j].id, 8);
+								break;
+							}
 						}
 					}
-					offset += tlstr_len(unenc_response + offset, true);
-				} else memset(peer->theme_id, 0, 8);
+					offset += chattheme_offset(unenc_response + offset);
+				}
 				peer->theme_set_time = current_time();
 				if (flags & (1 << 16)) offset += tlstr_len(unenc_response + offset, true);
 				if (flags & (1 << 17)) offset += 8;
 				if (flags & (1 << 18)) offset += 8;
-				if (flags & (1 << 19)) {
-					int count = read_le(unenc_response + offset + 4, 4);
-					offset += 8;
-					for (int j = 0; j < count; j++) {
-						int flags_gift = read_le(unenc_response + offset + 4, 4);
-						offset += 12;
-						offset += tlstr_len(unenc_response + offset, true);
-						offset += 8;
-						offset += tlstr_len(unenc_response + offset, true);
-						if (flags_gift & (1 << 0)) offset += tlstr_len(unenc_response + offset, true);
-					}
-				}
 				if (flags & (1 << 24)) offset += wallpaper_offset(unenc_response + offset);
 				if (flags & (1 << 25)) {
 					int flags_story = read_le(unenc_response + offset + 4, 4);
@@ -1397,7 +1392,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				if (flags2 & (1 << 3)) {
 					offset += 12;
 					int sche_cons = read_le(unenc_response + offset, 4);
-					if (sche_cons == 0xcc4d9ecc) offset += 12;
+					if (sche_cons == TL_BUSINESS_AWAY_MESSAGE_SCHEDULE_CUSTOM) offset += 12;
 					else offset += 4;
 					int flags_busrec = read_le(unenc_response + offset + 4, 4);
 					offset += 8;
@@ -1432,9 +1427,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0xe5d7d19c: { // messages.chatFull
+	case TL_MESSAGES_CHAT_FULL: { // messages.chatFull
 		switch (read_le(unenc_response + 4, 4)) {
-		case 0x2633421b: { // chatFull
+		case TL_CHAT_FULL: { // chatFull
 			for (int i = 0; i < peers_count; i++) {
 				if (memcmp(peers[i].id, unenc_response + 12, 8) == 0) {
 					if (!peers[i].chat_users) peers[i].chat_users = new std::vector<Peer>();
@@ -1445,7 +1440,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					else peers[i].about = NULL;
 					int chat_users_count = read_le(unenc_response + offset + 36, 4);
 					BYTE user_cons[4];
-					write_le(user_cons, 0x4b46c37e, 4);
+					write_le(user_cons, TL_USER, 4);
 					offset += 40;
 					int user_pos = offset; 
 					for (int j = 0; j < chat_users_count; j++) {
@@ -1454,7 +1449,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 						peer.type = 0;
 						set_peer_info(unenc_response + user_pos, &peer, false);
 						peers[i].chat_users->push_back(peer);
-						offset += (read_le(unenc_response + offset, 4) == 0xe46bcee4) ? 12 : 24;
+						offset += chatparticipant_offset(unenc_response + offset);
 					}
 					offset += 4;
 					if (flags & (1 << 2)) offset += photo_offset(unenc_response + offset);
@@ -1496,7 +1491,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			}
 			break;				 
 		}
-		case 0x9ff3b858: { // channelFull
+		case TL_CHANNEL_FULL: { // channelFull
 			for (int i = 0; i < peers_count; i++) {
 				if (memcmp(peers[i].id, unenc_response + 16, 8) == 0) {
 					peers[i].full = true;
@@ -1537,7 +1532,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					if (flags & (1 << 15)) {
 						int channelloc_cons = read_le(unenc_response + offset, 4);
 						offset += 4;
-						if (channelloc_cons == 0x209b82db) {
+						if (channelloc_cons == TL_CHANNEL_LOCATION) {
 							offset += geo_offset(unenc_response + offset);
 							offset += tlstr_len(unenc_response + offset, true);
 						}
@@ -1545,7 +1540,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 					if (flags & (1 << 17)) offset += 4;
 					if (flags & (1 << 18)) offset += 4;
 					if (flags & (1 << 12)) offset += 4;
-					peers[i].channel_pts = read_le(unenc_response + offset, 4);
+					update_channel_pts(&peers[i], read_le(unenc_response + offset, 4));
 					offset += 4;
 					if (flags & (1 << 21)) offset += 20;
 					if (flags & (1 << 24)) offset += 4;
@@ -1582,23 +1577,33 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0x3a54685e: // messages.messagesSlice
-	case 0xc776ba4e: // messages.channelMessages
-	case 0x8c718e87: { // messages.Messages
-		int offset_msg = 12;
-		if (constructor != 0x8c718e87) {
+	case TL_MESSAGES_MESSAGES_SLICE: // messages.messagesSlice
+	case TL_MESSAGES_CHANNEL_MESSAGES: // messages.channelMessages
+	case TL_MESSAGES_MESSAGES: { // messages.Messages
+		int offset_msg = 0;
+		if (constructor != TL_MESSAGES_MESSAGES) {
 			int flags = read_le(unenc_response + 4, 4);
-			offset_msg += 8;
+			offset_msg += 12;
 			if (flags & (1 << 0)) offset_msg += 4;
 			if (flags & (1 << 2)) offset_msg += 4;
-			if (constructor == 0xc776ba4e) offset_msg += 4;
-		}
+			if (flags & (1 << 3)) {
+				int flags = read_le(unenc_response + offset_msg + 4, 4);
+				offset_msg += 24;
+				if (flags & (1 << 1)) offset_msg += 4;
+			}
+			if (constructor == TL_MESSAGES_CHANNEL_MESSAGES) offset_msg += 4;
+		} else offset_msg += 4;
+		offset_msg += 8;
 
 		int offset2 = offset_msg + 16;
 		int flags_msg = read_le(unenc_response + offset_msg + 4, 4);
-		if (flags_msg & (1 << 29)) offset2 += 4;
 		if (flags_msg & (1 << 8)) offset2 += 12;
-		if (read_le(unenc_response + offset_msg, 4) == 0x96fdbbe9) offset2 += 4;
+		if (read_le(unenc_response + offset_msg, 4) == TL_MESSAGE) {
+			int flags2_msg = read_le(unenc_response + offset_msg + 8, 4);
+			offset2 += 4;
+			if (flags_msg & (1 << 29)) offset2 += 4;
+			if (flags2_msg & (1 << 12)) offset2 += tlstr_len(unenc_response + offset2 - 4, true);
+		}
 
 		int count = read_le(unenc_response + offset_msg - 4, 4);
 		bool neworrep = false;
@@ -1652,13 +1657,17 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			current_peer->unread_msgs_count = 0;
 			if (memcmp(current_peer->id, notification_peer_id, 8) == 0) remove_notification();
 			if (!current_peer->status_updated) {
-				offset_msg += array_find(unenc_response + offset_msg, current_peer->id, 8, 1) - (current_peer->type == 1 ? 8 : 12);
+				while (true) {
+					offset_msg += array_find(unenc_response + offset_msg, current_peer->id, 8, 1) - (current_peer->type == 1 ? 8 : 12);
+					if (current_peer->type != 2 || read_le(unenc_response + offset_msg, 4) == TL_CHANNEL) break;
+					else offset_msg += 16;
+				}
 				set_peer_info(unenc_response + offset_msg, current_peer, true);
 			}
 			status_bar_status(current_peer);
 		}
 		if (current_peer->type == 2 && messages_count_old == 0 && messages.size() > 0) {
-			current_peer->channel_pts = read_le(unenc_response + 8, 4);
+			update_channel_pts(current_peer, read_le(unenc_response + 8, 4));
 			get_channel_difference(current_peer);
 			SetTimer(hMain, 3, 30000, NULL);
 		}
@@ -1667,9 +1676,9 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		else if (SendMessage(chat, EM_GETFIRSTVISIBLELINE, 0, 0) == 0) get_history();
 		break;
 	}
-	case 0xb45c69d1: // messages.affectedHistory
+	case TL_MESSAGES_AFFECTED_HISTORY: // messages.affectedHistory
 		break;
-	case 0x629f1980: { // auth.loginToken
+	case TL_AUTH_LOGIN_TOKEN: { // auth.loginToken
 		int expires_in = (read_le(unenc_response + 4, 4) - current_time()) * 1000;
 		SetTimer(current_dialog, 1, expires_in + 1500, NULL);
 		char token[256] = "tg://login?token=";
@@ -1716,7 +1725,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		else get_config();
 		break;
 	}
-	case 0x96a18d5: { // upload.file
+	case TL_UPLOAD_FILE: { // upload.file
 		if (dcInfo != &dcInfoMain) SetTimer(hMain, 20 + dcInfo->dc, 60000, NULL);
 		bool found = false;
 		for (int i = 0; i < downloading_docs.size(); i++) {
@@ -1747,7 +1756,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		if (found) break;
 		if (memcmp(pfp_msgid, last_rpcresult_msgid, 8) == 0) {
-			HBITMAP hBmp = jpg_to_bmp(unenc_response + 16, tlstr_len(unenc_response + 12, false));
+			int len = tlstr_len(unenc_response + 12, false);
+			HBITMAP hBmp = jpg_to_bmp(unenc_response + (len >= 254 ? 16 : 13), len);
 			SendMessage(dlgPic, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)hBmp);
 			break;
 		}
@@ -1759,11 +1769,12 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				}
 			} else if (memcmp(&documents[i].photo_msg_id, last_rpcresult_msgid, 8) == 0) {
 				HBITMAP hClone;
+				int len = tlstr_len(unenc_response + 12, false);
 				if (documents[i].photo_size == 1) {
 					int width, height;
-					BYTE* rgba = WebPDecodeRGBA(unenc_response + 16, tlstr_len(unenc_response + 12, false), &width, &height);
+					BYTE* rgba = WebPDecodeRGBA(unenc_response + (len >= 254 ? 16 : 13), len, &width, &height);
 					hClone = rgb_to_bmp(rgba, true, width, height);
-				} else hClone = jpg_to_bmp(unenc_response + 16, tlstr_len(unenc_response + 12, false));
+				} else hClone = jpg_to_bmp(unenc_response + (len >= 254 ? 16 : 13), len);
 				CHARRANGE cr;
 				cr.cpMin = documents[i].min;
 				cr.cpMax = documents[i].max;
@@ -1888,27 +1899,28 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;
 	}
-	case 0x695150d7: // messageMediaPhoto
-	case 0xdd570bd5: // messageMediaDocument
+	case TL_MEDIA_PHOTO: // messageMediaPhoto
+	case TL_MEDIA_DOCUMENT: // messageMediaDocument
 		if (sendMultiMedia != NULL) {
-			bool photo = (constructor == 0x695150d7) ? true : false;
-			int peer_len = (read_le(sendMultiMedia + 40, 4) == 0x35a95cb9) ? 12 : 20;
+			bool photo = (constructor == TL_MEDIA_PHOTO) ? true : false;
+			int peer_len = (read_le(sendMultiMedia + 40, 4) == TL_INPUT_PEER_CHAT) ? 12 : 20;
 			int count = read_le(sendMultiMedia + 44 + peer_len, 4);
 			int offset = 48 + peer_len;
 			bool finished = true;
 			for (int i = 0; i < count; i++) {
 				if (memcmp(sendMultiMedia + offset + 8, last_rpcresult_msgid, 8) == 0) {
-					if (photo && !SENDMEDIAASFILES) write_le(sendMultiMedia + offset + 8, 0xb3ba0635, 4);
-					else write_le(sendMultiMedia + offset + 8, 0x33473058, 4);
+					if (photo && !SENDMEDIAASFILES) write_le(sendMultiMedia + offset + 8, TL_INPUT_MEDIA_PHOTO, 4);
+					else write_le(sendMultiMedia + offset + 8, TL_INPUT_MEDIA_DOCUMENT, 4);
 					memset(sendMultiMedia + offset + 12, 0, 4);
-					if (photo && !SENDMEDIAASFILES) write_le(sendMultiMedia + offset + 16, 0x3bb3b94a, 4);
-					else write_le(sendMultiMedia + offset + 16, 0x1abfb575, 4);
+					if (photo && !SENDMEDIAASFILES) write_le(sendMultiMedia + offset + 16, TL_INPUT_PHOTO, 4);
+					else write_le(sendMultiMedia + offset + 16, TL_INPUT_DOCUMENT, 4);
 					memcpy(sendMultiMedia + offset + 20, unenc_response + 16, 40);
 				}
-				if (read_le(sendMultiMedia + offset + 8, 4) != 0x33473058 && read_le(sendMultiMedia + offset + 8, 4) != 0xb3ba0635) finished = false;
+				if (read_le(sendMultiMedia + offset + 8, 4) != TL_INPUT_MEDIA_DOCUMENT &&
+					read_le(sendMultiMedia + offset + 8, 4) != TL_INPUT_MEDIA_PHOTO) finished = false;
 				offset += 68;
 				offset += tlstr_len(sendMultiMedia + offset, true);
-				if (read_le(sendMultiMedia + offset, 4) == 0x1cb5c415) {
+				if (read_le(sendMultiMedia + offset, 4) == TL_VECTOR) {
 					int count = read_le(sendMultiMedia + offset + 4, 4);
 					offset += 8;
 					for (int i = 0; i < count; i++) offset += msgent_offset(sendMultiMedia + offset, NULL);
@@ -1927,7 +1939,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 			}
 		}
 		break;
-	case 0x768e3aad: { // messages.availableReactions
+	case TL_MESSAGES_AVAILABLE_REACTIONS: { // messages.availableReactions
 		for (int i = 0; i < reaction_list.size(); i++) free(reaction_list[i]);
 		reaction_list.clear();
 		reaction_hash = read_le(unenc_response + 4, 4);
@@ -1958,7 +1970,7 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		}
 		break;			 
 	}
-	case 0x9a3d8c6d: { // account.themes
+	case TL_ACCOUNT_THEMES: { // account.themes
 		for (int i = 0; i < themes.size(); i++) free(themes[i].emoji_id);
 		themes.clear();
 		theme_hash = read_le(unenc_response + 4, 8);
@@ -1978,12 +1990,13 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				offset += 8;
 				for (int j = 0; j < count2; j++) {
 					int flags2 = read_le(unenc_response + offset + 4, 4);
-					offset += 12;
-					if (read_le(unenc_response + offset - 4, 4) == 0xc3a12462 || read_le(unenc_response + offset - 4, 4) == 0xfbd81688) {
-						int argb = read_le(unenc_response + offset, 4);
+					offset += 8;
+					int cons = read_le(unenc_response + offset, 4);
+					if (cons == TL_BASE_THEME_CLASSIC || cons == TL_BASE_THEME_DAY) {
+						int argb = read_le(unenc_response + offset + 4, 4);
 						theme.color = RGB((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, (argb) & 0xFF);
 					}
-					offset += 4;
+					offset += 8;
 					if (flags2 & (1 << 3)) offset += 4;
 					if (flags2 & (1 << 0)) {
 						int count3 = read_le(unenc_response + offset + 4, 4);
@@ -1994,11 +2007,12 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 				}
 			}
 			if (flags & (1 << 6)) {
+				int len = tlstr_len(unenc_response + offset, true);
 				if (flags & (1 << 3)) {
-					theme.emoji_id = (BYTE*)malloc(tlstr_len(unenc_response + offset, true));
-					memcpy(theme.emoji_id, unenc_response + offset, tlstr_len(unenc_response + offset, true));
+					theme.emoji_id = (BYTE*)malloc(len);
+					memcpy(theme.emoji_id, unenc_response + offset, len);
 				}
-				offset += tlstr_len(unenc_response + offset, true);
+				offset += len;
 			}
 			if (flags & (1 << 4)) offset += 4;
 			if ((flags & (1 << 3)) && (flags & (1 << 6))) themes.push_back(theme);
@@ -2006,14 +2020,14 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		register_themes();
 		break;
 	}
-	case 0x9f071957: // messages.availableReactionsNotModified
+	case TL_MESSAGES_AVAILABLE_REACTIONS_NOT_MODIFIED: // messages.availableReactionsNotModified
 		break;
-	case 0xf41eb622: // account.themesNotModified
+	case TL_ACCOUNT_THEMES_NOT_MODIFIED: // account.themesNotModified
 		break;
-	case 0x20212ca8: // photos.photo
+	case TL_PHOTOS_PHOTO: // photos.photo
 		break;
-	case 0x276d3ec6: // msg_detailed_info
-	case 0x62d6b459: // msgs_ack
+	case TL_MSG_DETAILED_INFO: // msg_detailed_info
+	case TL_MSGS_ACK: // msgs_ack
 		acknowledgement = false;	
 		break;
 #ifdef _DEBUG
@@ -2029,8 +2043,8 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 		BYTE unenc_query[64];
 		BYTE enc_query[88];
 		write_le(unenc_query + 28, 20, 4);
-		write_le(unenc_query + 32, 0x62d6b459, 4);
-		write_le(unenc_query + 36, 0x1cb5c415, 4);
+		write_le(unenc_query + 32, TL_MSGS_ACK, 4);
+		write_le(unenc_query + 36, TL_VECTOR, 4);
 		write_le(unenc_query + 40, 1, 4);
 		internal_header(dcInfo, unenc_query, false);
 		memcpy(unenc_query + 44, dcInfo->last_msg_id, 8);
@@ -2044,17 +2058,18 @@ void response_handler(DCInfo* dcInfo, BYTE* unenc_response, bool acknowledgement
 int update_handler(BYTE* update) {
 	int bytes_count = 4;
 	unsigned int update_constructor = read_le(update, 4);
-	switch (update_constructor) {
-	case 0xc01e857f: // updateUserTyping
-	case 0x83487af0: // updateChatUserTyping
-	case 0x8c88c923: { // updateChannelUserTyping
+	if (peers) switch (update_constructor) {
+	case TL_UPDATE_USER_TYPING: // updateUserTyping
+	case TL_UPDATE_CHAT_USER_TYPING: // updateChatUserTyping
+	case TL_UPDATE_CHANNEL_USER_TYPING: { // updateChannelUserTyping
 		wchar_t* name = current_peer ? current_peer->name : NULL;
 		bytes_count += 8;
 		bool changing_status_bar = false;
 		bool name_allocated = false;
-		if (update_constructor == 0xc01e857f) {
-			if (current_peer && memcmp(update + 4, current_peer->id, 8) == 0) changing_status_bar = true;
-		} else if (update_constructor == 0x83487af0) {
+		if (update_constructor == TL_UPDATE_USER_TYPING) {
+			if (current_peer && memcmp(update + 8, current_peer->id, 8) == 0) changing_status_bar = true;
+			if (update[4] & (1 << 0)) bytes_count += 4;
+		} else if (update_constructor == TL_UPDATE_CHAT_USER_TYPING) {
 			if (current_peer && memcmp(update + 4, current_peer->id, 8) == 0) changing_status_bar = true;
 			if (changing_status_bar && memcmp(current_peer->id, update + 16, 8) != 0) {
 				for (int i = 0; i < current_peer->chat_users->size(); i++) {
@@ -2083,51 +2098,51 @@ int update_handler(BYTE* update) {
 			KillTimer(hMain, 0);
 			int sendmsgaction_cons = read_le(update + bytes_count, 4);
 			switch (sendmsgaction_cons) {
-			case 0xfd5ec8f5: // sendMessageCancelAction
+			case TL_SEND_MSG_CANCEL: // sendMessageCancelAction
 				status_bar_status(current_peer);
 				break;
-			case 0x16bf744e:
+			case TL_SEND_MSG_TYPING:
 				get_lang_string("s_typ", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0xa187d66f:
+			case TL_SEND_MSG_RECORD_VIDEO:
 				get_lang_string("s_vrec", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0xe9763aec:
+			case TL_SEND_MSG_UPLOAD_VIDEO:
 				get_lang_string("s_vup", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0xd52f73f7:
+			case TL_SEND_MSG_RECORD_AUDIO:
 				get_lang_string("s_vorec", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0xf351d7ab:
+			case TL_SEND_MSG_UPLOAD_AUDIO:
 				get_lang_string("s_voup", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0xd1d34a26:
+			case TL_SEND_MSG_UPLOAD_PHOTO:
 				get_lang_string("s_ph", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0xaa0cd9e4:
+			case TL_SEND_MSG_UPLOAD_DOCUMENT:
 				get_lang_string("s_f", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0x88f27fbc:
+			case TL_SEND_MSG_RECORD_ROUND:
 				get_lang_string("s_rrec", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0x243e1c66:
+			case TL_SEND_MSG_UPLOAD_ROUND:
 				get_lang_string("s_rup", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
-			case 0xb05ac6b1:
+			case TL_SEND_MSG_CHOOSE_STICKER:
 				get_lang_string("s_stk", lang_str, NULL);
 				swprintf(status_str, lang_str, name);
 				break;
 			}
-			if (sendmsgaction_cons != 0xfd5ec8f5) {
+			if (sendmsgaction_cons != TL_SEND_MSG_CANCEL) {
 				SendMessage(hStatus, SB_SETTEXTA, 0 | SBT_OWNERDRAW, wcslen(name));
 				SetTimer(hMain, 0, 6000, NULL);
 			}
@@ -2136,8 +2151,8 @@ int update_handler(BYTE* update) {
 		bytes_count += sendmsgaction_offset(update + bytes_count);
 		break;
 	}
-	case 0xe5bdf8de: { // updateUserStatus
-		if (read_le(update + 4, 4) == 0x9d05049) bytes_count += 4;
+	case TL_UPDATE_USER_STATUS: { // updateUserStatus
+		if (read_le(update + 4, 4) == TL_USER_STATUS_EMPTY) bytes_count += 4;
 		else bytes_count += 8;
 		for (int i = 0; i < peers_count; i++) {
 			if (memcmp(peers[i].id, update + 4, 8) == 0) {
@@ -2147,9 +2162,9 @@ int update_handler(BYTE* update) {
 		}
 		break;
 	}
-	case 0xb75f99a9: // updateReadChannelOutbox
-	case 0x2f2f21bf: { // updateReadHistoryOutbox
-		int offset = update_constructor == 0xb75f99a9 ? 4 : 8;
+	case TL_UPDATE_READ_CHANNEL_OUTBOX: // updateReadChannelOutbox
+	case TL_UPDATE_READ_HISTORY_OUTBOX: { // updateReadHistoryOutbox
+		int offset = update_constructor == TL_UPDATE_READ_CHANNEL_OUTBOX ? 4 : 8;
 		for (int i = 0; i < peers_count; i++) {
 			if (memcmp(peers[i].id, update + offset, 8) == 0) {
 				peers[i].last_read_out = read_le(update + offset + 8, 4);
@@ -2173,43 +2188,46 @@ int update_handler(BYTE* update) {
 				break;
 			}
 		}
-		if (update_constructor == 0x2f2f21bf) {
+		if (update_constructor == TL_UPDATE_READ_HISTORY_OUTBOX) {
 			update_pts(read_le(update + 20, 4));
 			bytes_count += 24;
 		} else bytes_count += 12;
 		break;
 	}
-	case 0x922e6e10: // updateReadChannelInbox
-	case 0x9c974fdf: { // updateReadHistoryInbox
+	case TL_UPDATE_READ_CHANNEL_INBOX: // updateReadChannelInbox
+	case TL_UPDATE_READ_HISTORY_INBOX: { // updateReadHistoryInbox
 		int flags = read_le(update + 4, 4);
 		bytes_count += 4;
 		if (flags & (1 << 0)) bytes_count += 4;
-		if (update_constructor == 0x9c974fdf) bytes_count += 4;
+		if (update_constructor == TL_UPDATE_READ_HISTORY_INBOX) bytes_count += 4;
+		int top_msg_len = (flags & (1 << 1)) ? 4 : 0;
 		int index = -1;
 		for (int i = 0; i < peers_count; i++) {
 			if (memcmp(peers[i].id, update + bytes_count, 8) == 0) {
-				peers[i].last_recv = read_le(update + bytes_count + 8, 4);
+				peers[i].last_read_in = read_le(update + bytes_count + top_msg_len + 8, 4);
 				int unread_count_old = peers[i].unread_msgs_count;
-				peers[i].unread_msgs_count = read_le(update + bytes_count + 12, 4);
+				peers[i].unread_msgs_count = read_le(update + bytes_count + top_msg_len + 12, 4);
 				if (unread_count_old != peers[i].unread_msgs_count && !peers[i].mute_until && !muted_types[peers[i].type]) update_total_unread_msgs_count(peers[i].unread_msgs_count - unread_count_old);
 				if (memcmp(peers[i].id, notification_peer_id, 8) == 0 && !peers[i].unread_msgs_count) remove_notification();
 				index = i;
 				break;
 			}
 		}
-		bytes_count += 20;
-		if (update_constructor == 0x9c974fdf) {
+		bytes_count += 20 + top_msg_len;
+		if (update_constructor == TL_UPDATE_READ_HISTORY_INBOX) {
 			update_pts(read_le(update + bytes_count - 4, 4));
 			bytes_count += 4;
-		} else if (index != -1) peers[index].channel_pts = read_le(update + bytes_count - 4, 4);
+		} else if (index != -1) update_channel_pts(&peers[index], read_le(update + bytes_count - 4, 4));
 		break;
 	}
-	case 0x7761198: { // updateChatParticipants
+	case TL_UPDATE_CHAT_PARTICIPANTS: { // updateChatParticipants
 		int cons = read_le(update + 4, 4);
-		if (cons == 0x3cbc93f8) {
+		if (cons == TL_CHAT_PARTICIPANTS) {
+			bool found = false;
 			for (int i = peers_count - 1; i >= 0; i--) {
 				if (memcmp(peers[i].id, update + 8, 4) == 0) {
 					if (!peers[i].full) break;
+					found = true;
 					for (int j = 0; j < peers[i].chat_users->size(); j++) {
 						free(peers[i].chat_users->at(j).name);
 						if (peers[i].chat_users->at(j).handle) free(peers[i].chat_users->at(j).handle);
@@ -2218,7 +2236,7 @@ int update_handler(BYTE* update) {
 					int chat_users_count = read_le(update + 20, 4);
 					int offset = 24;
 					BYTE user_cons[4];
-					write_le(user_cons, 0x4b46c37e, 4);
+					write_le(user_cons, TL_USER, 4);
 					int user_pos = offset;
 					for (j = 0; j < chat_users_count; j++) {
 						user_pos += array_find(update + user_pos + 4, user_cons, 4, 1) + 4;
@@ -2226,33 +2244,40 @@ int update_handler(BYTE* update) {
 						peer.type = 0;
 						set_peer_info(update + user_pos, &peer, false);
 						peers[i].chat_users->push_back(peer);
-						offset += (read_le(update + offset, 4) == 0xe46bcee4) ? 12 : 24;
+						offset += chatparticipant_offset(update + offset);
 					}
+					bytes_count += offset;
 					if (current_peer == &peers[i]) status_bar_status(current_peer);
 				}
+			}
+			if (!found) {
+				bytes_count += 20;
+				int chat_users_count = read_le(update + 20, 4);
+				for (int k = 0; k < chat_users_count; k++) bytes_count += chatparticipant_offset(update + bytes_count);
+				bytes_count += 4;
 			}
 		}
 		break;
 	}
-	case 0xe40370a3: // updateEditMessage
+	case TL_UPDATE_EDIT_MESSAGE: // updateEditMessage
 		bytes_count += message_handler(false, update + 4, false, true, false);
 		update_pts(read_le(update + bytes_count, 4));
 		bytes_count += 8;
 		break;
-	case 0x1b3f4df7: { // updateEditChannelMessage
+	case TL_UPDATE_EDIT_CHANNEL_MESSAGE: { // updateEditChannelMessage
 		bytes_count += message_handler(false, update + 4, false, true, false);
 		BYTE* id;
 		get_peerid_from_msg(update + 4, &id, NULL);
 		for (int i = 0; i < peers_count; i++) {
 			if (memcmp(peers[i].id, id, 8) == 0) {
-				peers[i].channel_pts = read_le(update + bytes_count, 4);
+				update_channel_pts(&peers[i], read_le(update + bytes_count, 4));
 				break;
 			}
 		}
 		bytes_count += 8;
 		break;
 	}
-	case 0xf226ac08: // updateChannelMessageViews
+	case TL_UPDATE_CHANNEL_MESSAGE_VIEWS: // updateChannelMessageViews
 		bytes_count += 16;
 		if (current_peer && memcmp(current_peer->id, update + 4, 8) == 0) {
 			for (int i = messages.size() - 1; i >= 0; i--) {
@@ -2278,23 +2303,24 @@ int update_handler(BYTE* update) {
 			}
 		}
 		break;
-	case 0x5e1b3cb8: { // updateMessageReactions
-		bytes_count += 36;
-		if (current_peer && memcmp(current_peer->id, update + 12, 8) == 0) {
+	case TL_UPDATE_MESSAGE_REACTIONS: { // updateMessageReactions
+		int flags = read_le(update + 4, 4);
+		bytes_count += 20;
+		if (flags & (1 << 0)) bytes_count += 4;
+		if (flags & (1 << 1)) bytes_count += 12;
+		int reactions_offset = bytes_count;
+		bytes_count += msgreact_offset(update + reactions_offset);
+		if (!flags && current_peer && memcmp(current_peer->id, update + 12, 8) == 0) {
 			for (int i = 0; i < messages.size(); i++) {
 				if (memcmp(&messages[i].id, update + 20, 4) == 0) {
-					while (messages[i].end_char == messages[i].end_footer) i++;
+					while (messages[i].end_char == messages[i].end_footer) i++; // grouped messages, skipping to the last one
 					messages[i].reacted.clear();
-					int flags = read_le(update + 4, 4);
-					if (flags & (1 << 0)) bytes_count += 4;
-					if (flags & (1 << 1)) bytes_count += 12;
-					if (flags) break;
 					CHARRANGE cr;
 					cr.cpMin = messages[i].start_reactions;
 					cr.cpMax = messages[i].end_footer - 2;
-					memcpy(update + bytes_count - 12, &messages[i].id, 4);
-					memcpy(update + bytes_count - 8, &i, 4);
-					int diff = replace_in_chat(NULL, &cr, NULL, NULL, update + bytes_count - 4, NULL, NULL);
+					memcpy(update + reactions_offset + 4, &messages[i].id, 4);
+					memcpy(update + reactions_offset + 8, &i, 4);
+					int diff = replace_in_chat(NULL, &cr, NULL, NULL, update + reactions_offset + 12, NULL, NULL);
 					messages[i].end_footer += diff;
 					get_unknown_custom_emojis();
 					break;
@@ -2303,7 +2329,7 @@ int update_handler(BYTE* update) {
 		}
 		break;
 	}
-	case 0xa20db0e5: { // updateDeleteMessages
+	case TL_UPDATE_DELETE_MESSAGES: { // updateDeleteMessages
 		int count = read_le(update + 8, 4);
 		bytes_count += 8;
 		bool deleted = false;
@@ -2323,7 +2349,7 @@ int update_handler(BYTE* update) {
 		bytes_count += 8;
 		break;			 
 	}
-	case 0x54c01850: { // updateChatDefaultBannedRights
+	case TL_UPDATE_CHAT_DEFAULT_BANNED_RIGHTS: { // updateChatDefaultBannedRights
 		for (int i = 0; i < peers_count; i++) {
 			if (memcmp(peers[i].id, update + 8, 8) == 0) {
 				if (!peers[i].amadmin) set_permissions(update + 16, &peers[i]); 
@@ -2333,7 +2359,7 @@ int update_handler(BYTE* update) {
 		bytes_count += 28;
 		break;
 	}
-	case 0xa7848924: { // updateUserName
+	case TL_UPDATE_USER_NAME: { // updateUserName
 		bytes_count += 8;
 		for (int i = -1; i < peers_count; i++) {
 			Peer* peer = (i == -1) ? &myself : &peers[i];
@@ -2357,26 +2383,26 @@ int update_handler(BYTE* update) {
 		}
 		break;
 	}
-	case 0x1f2b0afd: { // updateNewMessage
+	case TL_UPDATE_NEW_MESSAGE: { // updateNewMessage
 		bytes_count += message_handler(false, update + 4, true, false, false);
 		update_pts(read_le(update + bytes_count, 4));
 		bytes_count += 8;
 		break;				 
 	}
-	case 0x62ba04d9: { // updateNewChannelMessage
+	case TL_UPDATE_NEW_CHANNEL_MESSAGE: { // updateNewChannelMessage
 		bytes_count += message_handler(false, update + 4, true, false, false);
 		BYTE* id;
 		get_peerid_from_msg(update + 4, &id, NULL);
 		for (int i = 0; i < peers_count; i++) {
 			if (memcmp(peers[i].id, id, 8) == 0) {
-				peers[i].channel_pts = read_le(update + bytes_count, 4);
+				update_channel_pts(&peers[i], read_le(update + bytes_count, 4));
 				break;
 			}
 		}
 		bytes_count += 8;
 		break;			 
 	}
-	case 0x26ffde7d: { // updateDialogFilter
+	case TL_UPDATE_DIALOG_FILTER: { // updateDialogFilter
 		int flags = read_le(update + 4, 4);
 		if (flags & (1 << 0)) {
 			bool found = false;
@@ -2413,7 +2439,7 @@ int update_handler(BYTE* update) {
 		}
 		break;
 	}
-	case 0xa5d72105: { // updateDialogFilterOrder
+	case TL_UPDATE_DIALOG_FILTER_ORDER: { // updateDialogFilterOrder
 		ChatsFolder temp;
 		int current_folder_index = 0;
 		bytes_count += 8 + read_le(update + 8, 4) * 4;
@@ -2442,9 +2468,9 @@ int update_handler(BYTE* update) {
 		SendMessage(hComboBoxFolders, CB_SETCURSEL, current_folder_index, 0);
 		break;
 	}
-	case 0xf89a6a4e: // updateChat
-	case 0x635b4c09: // updateChannel
-	case 0x20529438: { // updateUser
+	case TL_UPDATE_CHAT: // updateChat
+	case TL_UPDATE_CHANNEL: // updateChannel
+	case TL_UPDATE_USER: { // updateUser
 		bytes_count += 8;
 		Peer* peer = memcmp(update + 4, myself.id, 8) == 0 ? &myself : NULL; 
 		if (!peer) for (int i = 0; i < peers_count; i++) {
@@ -2460,21 +2486,21 @@ int update_handler(BYTE* update) {
 				set_peer_info(peer_bytes, peer, true);
 				if (peer->full) get_full_peer(peer);
 			}
-		} else if (update_constructor == 0x635b4c09) update_chats_order(update + 4, update + 4, 2);
+		} else if (update_constructor == TL_UPDATE_CHANNEL) update_chats_order(update + 4, NULL, 2, current_time());
 		break;
 	}
-	case 0x564fe691: // updateLoginToken
+	case TL_UPDATE_LOGIN_TOKEN: // updateLoginToken
 		if (current_dialog && !dcInfoMain.authorized) SetTimer(current_dialog, 1, 0, NULL);
 		break;
-	case 0x8e5e9873: // updateDcOptions
+	case TL_UPDATE_DC_OPTIONS: // updateDcOptions
 		bytes_count += save_dcs(update + 8, (BYTE*)&dcInfoMain.dc) + 4;
 		break;
-	case 0xbec268ef: { // updateNotifySettings
+	case TL_UPDATE_NOTIFY_SETTINGS: { // updateNotifySettings
 		bytes_count += 24;
 		int notify_cons = read_le(update + 4, 4);
 		int type = -1;
 		switch (notify_cons) {
-		case 0x9fd40bd8: {
+		case TL_NOTIFY_PEER: {
 			for (int i = 0; i < peers_count; i++) {
 				if (memcmp(peers[i].id, update + 12, 8) == 0) {
 					int mute_until_old = peers[i].mute_until;
@@ -2493,11 +2519,11 @@ int update_handler(BYTE* update) {
 			}
 			break;
 		}
-		case 0xb4c83b4c:
+		case TL_NOTIFY_USERS:
 			type = 0;
-		case 0xc007cec3:
+		case TL_NOTIFY_CHATS:
 			if (type == -1) type = 1;
-		case 0xd612e8ef:
+		case TL_NOTIFY_BROADCASTS:
 			if (type == -1) type = 2;
 			int muted_type_old = muted_types[type];
 			apply_notifysettings(update + 8, &muted_types[type], type);
@@ -2512,7 +2538,7 @@ int update_handler(BYTE* update) {
 		}
 		break;
 	}
-	case 0x108d941f: { // updateChannelTooLong
+	case TL_UPDATE_CHANNEL_TOO_LONG: { // updateChannelTooLong
 		bytes_count += 12;
 		int flags = read_le(update + 4, 4);
 		if (flags & (1 << 0)) bytes_count += 4;
@@ -2524,15 +2550,15 @@ int update_handler(BYTE* update) {
 		}
 		break;
 	}
-	case 0x3354678f: // updatePtsChanged
+	case TL_UPDATE_PTS_CHANGED: // updatePtsChanged
 		get_state(false);
 		break;
-	case 0x4e90bfd6: // updateMessageID
+	case TL_UPDATE_MESSAGE_ID: // updateMessageID
 		bytes_count += 12;
 		break;
-	case 0x4b46c37e: // user
-	case 0x41cbf256: // chat
-	case 0xe00998b7: // channel
+	case TL_USER: // user
+	case TL_CHAT: // chat
+	case TL_CHANNEL: // channel
 		bytes_count = 1000000;
 		break;
 	/*default:

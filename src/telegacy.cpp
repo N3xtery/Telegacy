@@ -12,7 +12,7 @@ You should have received a copy of the GNU General Public License along with Tel
 
 #include <telegacy.h>
 
-wchar_t* version = L"1.0.4";
+wchar_t* version = L"1.0.5";
 
 prng_state prng;
 hash_state md;
@@ -24,7 +24,7 @@ int pts = 0;
 int qts = 0;
 int date = 0;
 
-int database_version = 0;
+int database_version = 1;
 bool test_server = false;
 bool drawchat = true;
 bool closing = false;
@@ -105,6 +105,7 @@ bool ie4 = true;
 bool ie3 = true;
 bool nt3 = false;
 bool nt6 = false;
+bool earlyre20 = false;
 bool hint_needed = false;
 wchar_t* hint = NULL;
 bool no_more_msgs = false;
@@ -331,7 +332,7 @@ unsigned __stdcall SocketWorker(void* param) {
 			internal_header(unenc_query, true);
 			memcpy(dcInfo->future_salt, unenc_query + 16, 8);
 			write_le(unenc_query + 28, 8, 4);
-			write_le(unenc_query + 32, 0xe5bfffcd, 4);
+			write_le(unenc_query + 32, TL_AUTH_EXPORT_AUTHORIZATION, 4);
 			write_le(unenc_query + 36, dcInfo->dc, 4);
 			fortuna_read(unenc_query + 40, 24, &prng);
 			convert_message(unenc_query, enc_query, 64, 0);
@@ -407,8 +408,8 @@ unsigned __stdcall FileSenderWorker(void* param) {
 	uploadEvents.push_back(&ute);
 	for (int i = 0; i < files.size(); i++) {
 		SetTimer(msgInput, docstemp[i].min, 0, NULL);
-		if (docstemp[i].size > 10485760) write_le(unenc_query + 32, 0xde7b673d, 4);
-		else write_le(unenc_query + 32, 0xb304a621, 4);
+		if (docstemp[i].size > 10485760) write_le(unenc_query + 32, TL_UPLOAD_SAVE_BIG_FILE_PART, 4);
+		else write_le(unenc_query + 32, TL_UPLOAD_SAVE_FILE_PART, 4);
 		memcpy(unenc_query + 36, docstemp[i].id, 8);
 		int parts = ceil(docstemp[i].size / 524288.0);
 		if (docstemp[i].size > 10485760) write_le(unenc_query + 48, parts, 4);
@@ -510,8 +511,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		CoInitialize(NULL);
 		DragAcceptFiles(hWnd, TRUE);
 
-		DWORD minor, major;
-		get_dll_version(L"comctl32.dll", &minor, &major);
+		DWORD major, minor, minorest;
+		get_dll_version(L"comctl32.dll", &major, &minor, NULL);
 		if (major <= 3 || (major == 4 && minor <= 70)) ie4 = false;
 		if (major <= 4) ie5 = false;
 		if (major >= 5 || (major == 4 && minor >= 70)) {
@@ -529,6 +530,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			ie3 = false;
 			InitCommonControls();
 		}
+		
+		get_dll_version(L"riched20.dll", &major, &minor, &minorest);
+		if (major == 5 && minor == 0 && minorest < 150) earlyre20 = true;
 
 		hComboBoxFolders = CreateWindow(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_OWNERDRAWFIXED, 10, 10, 200, 300, hWnd, (HMENU)2, NULL, NULL);
 		hComboBoxChats = CreateWindow(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_CHILD | WS_VISIBLE | WS_VSCROLL | CBS_OWNERDRAWFIXED, 220, 10, width / 2.5, 300, hWnd, (HMENU)3, NULL, NULL);
@@ -583,6 +587,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		tbab.hInst = NULL;
 		tbab.nID = (UINT_PTR)tbBmp;
 		SendMessage(hToolbar, TB_ADDBITMAP, 14, (LPARAM)&tbab);
+		if (ie3) update_disabled_toolbar(cmaps);
 		TBBUTTON tbb[15] = {0};
 		tbb[0].iBitmap = 0;
 		tbb[0].idCommand = 10;
@@ -835,9 +840,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			SetTimer(msgInput, 1, 0, NULL);
 
 			int msgcontent_len = 0;
+			int files_only_diff = 0;
 			int peer_len = place_peer(NULL, current_peer, true);
 			Document* docstemp = (files_count > 0) ? (Document*)malloc(files_count * sizeof(Document)) : NULL;
-			bool only_video = (files_count > 0) ? true : false;
+			bool photovideo_label = (files_count > 0 && !SENDMEDIAASFILES) ? true : false;
+			bool only_audio = true;
+			bool as_files = SENDMEDIAASFILES;
 			bool banned_type = false;
 			for (i = 0; i < files_count; i++) {
 				if (files_count > 1) msgcontent_len += 24 + peer_len; // inputSingleMedia
@@ -847,12 +855,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				wchar_t mime_type[256];
 				if (RegOpenKeyEx(HKEY_CLASSES_ROOT, wcsrchr(files[i], L'.'), 0, KEY_READ, &hKey) != ERROR_SUCCESS
 					|| RegQueryValueEx(hKey, L"Content Type", NULL, NULL, (BYTE*)mime_type, &mime_type_size) != ERROR_SUCCESS)
-					wcscpy(mime_type, L"application/octet-stream");
+						wcscpy(mime_type, L"application/octet-stream");
 				if (hKey) RegCloseKey(hKey);
-				bool photo = (wcsncmp(mime_type, L"image", 5) == 0 && !SENDMEDIAASFILES) ? true : false;
-				bool video = (wcsncmp(mime_type, L"video", 5) == 0 && !SENDMEDIAASFILES) ? true : false;
-				bool audio = (wcsncmp(mime_type, L"audio", 5) == 0 && !SENDMEDIAASFILES) ? true : false;
-				bool voice = (wcscmp(files[i], L"voice.wav") == 0 && !SENDMEDIAASFILES) ? true : false;
+				bool photo = (!as_files && wcsncmp(mime_type, L"image", 5) == 0 ) ? true : false;
+				bool video = (!as_files && wcsncmp(mime_type, L"video", 5) == 0) ? true : false;
+				bool voice = (!as_files && wcscmp(files[i], L"voice.wav") == 0) ? true : false;
+				bool audio = (wcsncmp(mime_type, L"audio", 5) == 0) ? true : false;
+				if ((audio && !only_audio) || (!audio && only_audio && i > 0)) {
+					MessageBox(NULL, L"You can't send audio files together with other file types.", L"Error", MB_OK | MB_ICONERROR);
+					banned_type = true;
+				}
 
 				if (current_peer->type != 0) {
 					if (!current_peer->perm.cansendphoto && photo) {
@@ -878,6 +890,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				}
 				
 				if (!photo) msgcontent_len += str_to_tlstr_len(mime_type);
+				else files_only_diff += str_to_tlstr_len(mime_type);
 				FILE* f = _wfopen(files_i(files[i]), L"rb");
 				_fseeki64(f, 0, SEEK_END);
 				docstemp[i].size = _ftelli64(f);
@@ -889,21 +902,31 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				if (docstemp[i].size <= 10485760) msgcontent_len += 36;
 				msgcontent_len += str_to_tlstr_len(docstemp[i].filename);
 				if (!photo) msgcontent_len += str_to_tlstr_len(docstemp[i].filename);
+				else files_only_diff += str_to_tlstr_len(docstemp[i].filename);
 
 				if (audio) msgcontent_len += 12;
+				else only_audio = false;
 				if (photo) {
 					msgcontent_len -= 12;
+					files_only_diff += 12;
 					docstemp[i].min = 6;
 				}
 				else if (video) {
 					msgcontent_len += 24;
+					files_only_diff -= 24;
 					docstemp[i].min = 5;
 				} else {
-					only_video = false;
+					if (!as_files) {
+						as_files = true;
+						photovideo_label = false;
+						msgcontent_len += files_only_diff;
+						for (int j = i - 1; j >= 0; j--) docstemp[j].min = 4;
+					}
 					if (voice) docstemp[i].min = 3;
 					else docstemp[i].min = 4;
 				} 
 			}
+			if (banned_type) break;
 
 			wchar_t* msg = (wchar_t*)malloc((length+1)*2);
 			GETTEXTEX gte = {0};
@@ -912,10 +935,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			gte.codepage = 1200;
 			SendMessage(msgInput, EM_GETTEXTEX, (WPARAM)&gte, (LPARAM)(msg));
 			SendMessage(msgInput, EM_HIDESELECTION, TRUE, 0);
-
-			if (banned_type) break;
-			if (only_video && length > 0) length = 0;
-			else only_video = false;
+			if (photovideo_label && length > 0) length = 0;
+			else photovideo_label = false;
 			
 			CHARFORMAT2 cf;
 			cf.cbSize = sizeof(cf);
@@ -981,7 +1002,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				es.pfnCallback = StreamInCallback;
 				message_adder(false, false, 2, NULL, NULL, &es, NULL, NULL, NULL, NULL, NULL, NULL, false, true, false, current_time());
 				free(sd.buf);
-				update_chats_order(current_peer->id, NULL, current_peer->type);
+				update_chats_order(current_peer->id, NULL, current_peer->type, current_time());
 				message_added = true;
 			}
 
@@ -992,7 +1013,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			write_le(unenc_query + 28, msgcontent_len, 4);
 			int offset = 32;
 			if (container) {
-				write_le(unenc_query + 32, 0x73f1f8dc, 4);
+				write_le(unenc_query + 32, TL_MSG_CONTAINER, 4);
 				write_le(unenc_query + 36, files_count + ((length > 0) ? 1 : 0) + (forwarding_msg_id ? 1 : 0), 4);
 				offset += 8;
 			}
@@ -1006,9 +1027,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				if (!editing_msg_id) {
 					if (files_count != 1) {
 						if (message_added) messages[messages.size()-1].id = read_le(unenc_query + offset - 16, 4);
-						write_le(unenc_query + offset, 0x983f9745, 4); // sendMessage
-					} else write_le(unenc_query + offset, 0x7852834e, 4); // sendMedia
-				} else write_le(unenc_query + offset, 0xdfd14005, 4); // editMessage
+						write_le(unenc_query + offset, TL_MESSAGES_SEND_MESSAGE, 4);
+					} else write_le(unenc_query + offset, TL_MESSAGES_SEND_MEDIA, 4);
+				} else write_le(unenc_query + offset, TL_MESSAGES_EDIT_MESSAGE, 4);
 				int flags = 0;
 				if (format_len) flags += 8;
 				if (editing_msg_id) flags += 2048;
@@ -1017,7 +1038,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				write_le(unenc_query + offset + 4, flags, 4);
 				offset += place_peer(unenc_query + offset + 8, current_peer, true) + 8;
 				if (replying_msg_id) {
-					write_le(unenc_query + offset, 0x22c0f6d5, 4);
+					write_le(unenc_query + offset, TL_INPUT_REPLY_TO_MSG, 4);
 					write_le(unenc_query + offset + 4, 0, 4);
 					write_le(unenc_query + offset + 8, replying_msg_id, 4);
 					offset += 12;
@@ -1045,14 +1066,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					offset += 16;
 				}
 				int start = offset;
-				write_le(unenc_query + offset, 0xd5039208, 4);
+				write_le(unenc_query + offset, TL_MESSAGES_FORWARD_MESSAGES, 4);
 				write_le(unenc_query + offset + 4, 0, 4);
 				for (int k = 0; k < peers_count; k++) if (memcmp(forwarding_peer_id, peers[k].id, 8) == 0) break;
 				offset += 8 + place_peer(unenc_query + offset + 8, &peers[k], true);
-				write_le(unenc_query + offset, 0x1cb5c415, 4);
+				write_le(unenc_query + offset, TL_VECTOR, 4);
 				write_le(unenc_query + offset + 4, 1, 4);
 				write_le(unenc_query + offset + 8, forwarding_msg_id, 4);
-				write_le(unenc_query + offset + 12, 0x1cb5c415, 4);
+				write_le(unenc_query + offset + 12, TL_VECTOR, 4);
 				write_le(unenc_query + offset + 16, 1, 4);
 				fortuna_read(unenc_query + offset + 20, 8, &prng);
 				offset += 28 + place_peer(unenc_query + offset + 28, current_peer, true);
@@ -1066,7 +1087,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					create_seq_no(unenc_query + offset + 8, true);
 					offset += 16;
 					int start = offset;
-					write_le(unenc_query + offset, 0x14967978, 4);
+					write_le(unenc_query + offset, TL_MESSAGES_UPLOAD_MEDIA, 4);
 					memset(unenc_query + offset + 4, 0, 4);
 					offset += place_peer(unenc_query + offset + 8, current_peer, true) + 8;
 					offset += place_inputmedia(unenc_query + offset, docstemp, i);
@@ -1074,24 +1095,24 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				}
 
 				int smmcontent_len = 16 + peer_len + 72 * files_count;
-				if (only_video) smmcontent_len += tl_len + format_len - 4;
+				if (photovideo_label) smmcontent_len += tl_len + format_len - 4;
 				int padding_len = get_padding(32 + smmcontent_len);
 				sendMultiMedia = (BYTE*)malloc(32 + smmcontent_len + padding_len);
 				write_le(sendMultiMedia + 28, smmcontent_len, 4);
-				write_le(sendMultiMedia + 32, 0x37b74355, 4);
+				write_le(sendMultiMedia + 32, TL_MESSAGES_SEND_MULTI_MEDIA, 4);
 				memset(sendMultiMedia + 36, 0, 4);
 				place_peer(sendMultiMedia + 40, current_peer, true);
-				write_le(sendMultiMedia + 40 + peer_len, 0x1cb5c415, 4);
+				write_le(sendMultiMedia + 40 + peer_len, TL_VECTOR, 4);
 				write_le(sendMultiMedia + 44 + peer_len, files_count, 4);
 				int offset = 48 + peer_len;
 				for (i = 0; i < files_count; i++) {
-					write_le(sendMultiMedia + offset, 0x1cc6e91f, 4);
-					if (i == 0 && format_len > 0 && only_video) write_le(sendMultiMedia + offset + 4, 1, 4);
+					write_le(sendMultiMedia + offset, TL_INPUT_SINGLE_MEDIA, 4);
+					if (i == 0 && format_len > 0 && photovideo_label) write_le(sendMultiMedia + offset + 4, 1, 4);
 					else memset(sendMultiMedia + offset + 4, 0, 4);
 					memcpy(sendMultiMedia + offset + 8, docstemp[i].access_hash, 8);
 					fortuna_read(sendMultiMedia + offset + 60, 8, &prng);
 					offset += 68;
-					if (i == 0 && only_video) {
+					if (i == 0 && photovideo_label) {
 						write_string(sendMultiMedia + offset, msg);
 						offset += tl_len;
 						if (format_len > 0) offset += insert_format(sendMultiMedia + offset, format_count, &format_vecs[0]);
@@ -1398,7 +1419,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				wcscpy(filename, L"voice.wav");
 				files.push_back(filename);
 				KillTimer(msgInput, 2);
-				set_typing(0xfd5ec8f5, 0);
+				set_typing(TL_SEND_MSG_CANCEL, 0);
 				SendMessage(hToolbar, TB_CHANGEBITMAP, 4, MAKELPARAM(14, 0));
 				open_files_list();
 			}
@@ -1506,9 +1527,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			BYTE enc_query[88];
 			internal_header(unenc_query, true);
 			write_le(unenc_query + 28, 20, 4);
-			write_le(unenc_query + 32, 0xe58e95d2, 4);
+			write_le(unenc_query + 32, TL_MESSAGES_DELETE_MESSAGES, 4);
 			write_le(unenc_query + 36, LOWORD(wParam) == 21 ? 1 : 0, 4);
-			write_le(unenc_query + 40, 0x1cb5c415, 4);
+			write_le(unenc_query + 40, TL_VECTOR, 4);
 			write_le(unenc_query + 44, 1, 4);
 			write_le(unenc_query + 48, messages[sel_msg].id, 4);
 			fortuna_read(unenc_query + 52, 12, &prng);
@@ -1586,7 +1607,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			BYTE enc_query[72];
 			internal_header(unenc_query, true);
 			write_le(unenc_query + 28, 4, 4);
-			write_le(unenc_query + 32, 0x3e72ba19, 4);
+			write_le(unenc_query + 32, TL_AUTH_LOG_OUT, 4);
 			fortuna_read(unenc_query + 36, 12, &prng);
 			convert_message(unenc_query, enc_query, 48, 0);
 			send_query(enc_query, 72);
@@ -1604,16 +1625,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			BYTE unenc_query[96];
 			BYTE enc_query[120];
 			internal_header(unenc_query, true);
-			write_le(unenc_query + 32, 0x84be5b93, 4);
+			write_le(unenc_query + 32, TL_ACCOUNT_UPDATE_NOTIFY_SETTINGS, 4);
 			int offset = 40;
-			if (LOWORD(wParam) == 38) write_le(unenc_query + 36, 0x193b4417, 4);
-			else if (LOWORD(wParam) == 39) write_le(unenc_query + 36, 0x4a95e84e, 4);
-			else if (LOWORD(wParam) == 40) write_le(unenc_query + 36, 0xb1db7c7e, 4);
+			if (LOWORD(wParam) == 38) write_le(unenc_query + 36, TL_INPUT_NOTIFY_USERS, 4);
+			else if (LOWORD(wParam) == 39) write_le(unenc_query + 36,  TL_INPUT_NOTIFY_CHATS, 4);
+			else if (LOWORD(wParam) == 40) write_le(unenc_query + 36, TL_INPUT_NOTIFY_BROADCASTS, 4);
 			else {
-				write_le(unenc_query + 36, 0xb8bc5b0c, 4);
+				write_le(unenc_query + 36, TL_INPUT_NOTIFY_PEER, 4);
 				offset += place_peer(unenc_query + 40, current_peer, true);
 			}
-			write_le(unenc_query + offset, 0xcacb6ae2, 4);
+			write_le(unenc_query + offset, TL_INPUT_PEER_NOTIFY_SETTINGS, 4);
 			offset += 4;
 			if ((LOWORD(wParam) == 41 && current_peer->mute_until) || (LOWORD(wParam) != 41 && muted_types[type])) {
 				memset(unenc_query + offset, 0, 4);
@@ -1664,15 +1685,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 		}
 		}
 		if (LOWORD(wParam) >= 600 && LOWORD(wParam) < 601 + themes.size()) {
-			BYTE unenc_query[80];
-			BYTE enc_query[104];
+			BYTE unenc_query[96];
+			BYTE enc_query[120];
 			internal_header(unenc_query, true);
-			write_le(unenc_query + 32, 0xe63be13f, 4);
+			write_le(unenc_query + 32, TL_MESSAGES_SET_CHAT_THEME, 4);
 			int offset = 36 + place_peer(unenc_query + 36, current_peer, true);
 			if (LOWORD(wParam) == 600) {
-				memset(unenc_query + offset, 0, 4);
+				write_le(unenc_query + offset, TL_INPUT_CHAT_THEME_EMPTY, 4);
 				offset += 4;
 			} else {
+				write_le(unenc_query + offset, TL_INPUT_CHAT_THEME, 4);
+				offset += 4;
 				memcpy(unenc_query + offset, themes[LOWORD(wParam) - 601].emoji_id, tlstr_len(themes[LOWORD(wParam) - 601].emoji_id, true));
 				offset += tlstr_len(themes[LOWORD(wParam) - 601].emoji_id, true);
 			}
@@ -1768,7 +1791,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 			lpdis->rcItem.left += nt3 ? 2 : 1;
 			if (!deleted_wchars && !nt3) lpdis->rcItem.top += 1;
-			textHost->textServices->TxDraw(DVASPECT_CONTENT, NULL, NULL, NULL, lpdis->hDC, NULL, (RECTL*)&lpdis->rcItem, NULL, NULL, NULL, NULL, NULL);
+			textHost->textServices->TxDraw(DVASPECT_CONTENT, -1, NULL, NULL, lpdis->hDC, NULL, (RECTL*)&lpdis->rcItem, NULL, NULL, NULL, NULL, TXTVIEW_INACTIVE);
 			
 			textHost->textServices->TxSendMessage(EM_SETSEL, 0, -1, &res);
 			textHost->textServices->TxSendMessage(EM_REPLACESEL, 0, (LPARAM)L"", &res);
@@ -2204,6 +2227,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					fwrite(&peer->online, 4, 1, f);
 					fwrite(peer->photo, 1, 8, f);
 					fwrite(&peer->photo_dc, 4, 1, f);
+					fwrite(&peer->last_msg_date, 4, 1, f);
 					fwrite(&peer->last_read_out, 4, 1, f);
 					fwrite(&peer->unread_msgs_count, 4, 1, f);
 					fwrite(&peer->mute_until, 4, 1, f);
@@ -2211,6 +2235,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 					fwrite(&peer->amadmin, 1, 1, f);
 					fwrite(&peer->full, 1, 1, f);
 					fwrite(&peer->type, 1, 1, f);
+					fwrite(&peer->supergroup, 1, 1, f);
 					if (peer->type != 0) {
 						fwrite(&peer->name_set_time, 4, 1, f);
 						fwrite(&peer->pfp_set_time, 4, 1, f);
@@ -2531,7 +2556,7 @@ void create_auth_key(DCInfo* dcInfo) {
 	write_le(req_pq_multi + 16, 20, 4);
 
 	// constructor
-	write_le(req_pq_multi + 20, 0xbe7e8ef1, 4);
+	write_le(req_pq_multi + 20, TL_REQ_PQ_MULTI, 4);
 
 	// nonce
 	BYTE nonce[16];
@@ -2572,7 +2597,7 @@ void create_auth_key(DCInfo* dcInfo) {
 	BYTE pq_inner_data[192];
 	
 	// constructor
-	write_le(pq_inner_data, 0xa9f55f95, 4);
+	write_le(pq_inner_data, TL_P_Q_INNER_DATA_DC, 4);
 
 	// pq
 	memcpy(pq_inner_data + 4, resPQ + 56, 12);
@@ -2652,7 +2677,7 @@ void create_auth_key(DCInfo* dcInfo) {
 
 	write_le(req_dh_params + 16, 320, 4);
 
-	write_le(req_dh_params + 20, 0xd712e4be, 4);
+	write_le(req_dh_params + 20, TL_REQ_DH_PARAMS, 4);
 
 	// nonce
 	memcpy(req_dh_params + 24, nonce, 16);
@@ -2801,7 +2826,7 @@ dh_prime_fail:
 	}
 
 	BYTE client_dh_inner_data[304];
-	write_le(client_dh_inner_data, 0x6643b654, 4);
+	write_le(client_dh_inner_data, TL_CLIENT_DH_INNER_DATA, 4);
 	memcpy(client_dh_inner_data + 4, nonce, 16);
 	memcpy(client_dh_inner_data + 20, server_nonce, 16);
 	memset(client_dh_inner_data + 36, 0, 8);
@@ -2824,7 +2849,7 @@ dh_prime_fail:
 	create_msg_id(dcInfo, set_client_dh_params + 8);
 
 	write_le(set_client_dh_params + 16, 376, 4);
-	write_le(set_client_dh_params + 20, 0xf5045f1f, 4);
+	write_le(set_client_dh_params + 20, TL_SET_CLIENT_DH_PARAMS, 4);
 
 	memcpy(set_client_dh_params + 24, nonce, 16);
 	memcpy(set_client_dh_params + 40, server_nonce, 16);
@@ -3114,7 +3139,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		BYTE buf[100];
 		memset(buf, 0, 16);
 		write_le(buf + 16, 20, 4);
-		write_le(buf + 20, 0xbe7e8ef1, 4);
+		write_le(buf + 20, TL_REQ_PQ_MULTI, 4);
 		fortuna_read(buf + 24, 16, &prng);
 		send_query(buf, 40);
 		recv(dcInfoMain.sock, (char*)buf, 1, 0);

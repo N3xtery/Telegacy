@@ -43,6 +43,7 @@ You should have received a copy of the GNU General Public License along with Tel
 #include <jpeglib.h>
 #include <ddeml.h>
 #include "../res/resource.h"
+#include <tl_constructors.h>
 #pragma comment(lib, "wsock32.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "tomcrypt.lib")
@@ -77,6 +78,7 @@ struct Peer {
 	int online;
 	int last_read_in;
 	int last_read_out;
+	int last_msg_date;
 	int last_recv;
 	int unread_msgs_count;
 	int mute_until;
@@ -95,6 +97,7 @@ struct Peer {
 	bool full;
 	bool status_updated;
 	char type; // 0 - user, 1 - group, 2 - channel
+	bool supergroup;
 };
 
 struct ChatsFolder {
@@ -315,6 +318,7 @@ extern bool dontlosefocus;
 extern bool needtosetuplogin;
 extern bool minimized;
 extern bool ischatscrolling;
+extern bool earlyre20;
 extern bool ie5;
 extern bool ie4;
 extern bool ie3;
@@ -462,7 +466,7 @@ void create_seq_no(DCInfo* dcInfo, BYTE* buf, bool content_related);
 void internal_header(BYTE* unenc_query, bool content_related);
 void internal_header(DCInfo* dcInfo, BYTE* unenc_query, bool content_related);
 int set_peer_info(BYTE* unenc_response, Peer* peer, bool just_update);
-void update_chats_order(BYTE* id, BYTE* msg_id, char type);
+Peer* update_chats_order(BYTE* id, BYTE* msg_id, char type, int date);
 void download_file(DCInfo* dcInfo, Document* document);
 int folder_handler(BYTE* unenc_response, ChatsFolder* folder, int i, bool update);
 DWORD CALLBACK StreamOutCallback(DWORD_PTR dwCookie, LPBYTE pbBuff, LONG cb, LONG* pcb);
@@ -503,6 +507,7 @@ void get_message(int id, Peer* peer);
 int set_reactions(BYTE* reactions, Message* message_footer, std::vector<int>* format_vecs, int modifier, int msg_id);
 void try_to_add_fe0f(wchar_t* file_name);
 void update_pts(int new_pts);
+void update_channel_pts(Peer* channel, int new_pts);
 void peer_set_name(BYTE* unenc_response, wchar_t** name, char type);
 void get_photo(RequestedCustomEmoji* rce, Document* document, DCInfo* dcInfo);
 void send_ping(DCInfo* dcInfo);
@@ -517,7 +522,7 @@ void new_msg_notification(Peer* peer, BYTE* msg_bytes, bool groupmed);
 void update_total_unread_msgs_count(int new_total_unread_msgs_count);
 void click_on_notification();
 void remove_notification();
-void get_dll_version(wchar_t* dll, DWORD* minor, DWORD* major);
+void get_dll_version(wchar_t* dll, DWORD* major, DWORD* minor, DWORD* minorest);
 void set_tray_icon();
 void change_mute_all(int type, bool unmuted);
 BYTE* find_peer(BYTE* peer_bytes, BYTE* type_bytes, bool has_peer_type, char* type);
@@ -546,6 +551,7 @@ void show_main();
 LRESULT back_brush(HDC hDC);
 void get_lang_string(char* id, wchar_t* wdest, char* dest);
 void update_toolbar();
+void update_disabled_toolbar(COLORMAP* cmaps);
 void nt3_combobox_fit(HWND comboBox);
 
 // message.cpp
@@ -581,6 +587,7 @@ unsigned __stdcall FileSenderWorker(void* param);
 unsigned __stdcall UpdateWorker(void* param);
 
 // offsets.cpp
+int inputpeer_offset(BYTE* unenc_response);
 int msgfwd_offset(BYTE* unenc_response);
 int messagemedia_offset(BYTE* unenc_response);
 int msgrpl_offset(BYTE* unenc_response);
@@ -603,3 +610,9 @@ int geo_offset(BYTE* unenc_response);
 int chatphoto_offset(BYTE* unenc_response);
 int inputchannel_offset(BYTE* unenc_response);
 int story_offset(BYTE* unenc_response);
+int stargift_offset(BYTE* message);
+int suggestedpost_offset(BYTE* buf);
+int sentcodetype_offset(BYTE* buf);
+int chattheme_offset(BYTE* buf);
+int chatparticipant_offset(BYTE* buf);
+int inputmedia_offset(BYTE* buf);

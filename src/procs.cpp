@@ -1045,9 +1045,6 @@ INT_PTR CALLBACK DlgProcInfo(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) 
 		if (current_info) current_info = NULL;
 		else current_about = NULL;
 		break;
-	case WM_RBUTTONUP:
-		if (IsWindowVisible(hMain)) SetWindowText(infoLabel, L"June 25th, 2009 - June 25th, 2026 | RIP MJ o7");
-		break;
 	}
 	return FALSE;
 }
@@ -1332,7 +1329,7 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 			if (changed_name || changed_about || changed_handle || changed_birthday) {
 				BYTE unenc_query[512];
 				BYTE enc_query[536];
-				write_le(unenc_query + 32, 0x73f1f8dc, 4);
+				write_le(unenc_query + 32, TL_MSG_CONTAINER, 4);
 				write_le(unenc_query + 36, (dlg_peer.type == 0 ? (changed_name || changed_about) : (changed_name + changed_about)) + changed_handle + changed_birthday, 4);
 				int offset = 40;
 				if (dlg_peer.type == 0) {
@@ -1356,7 +1353,7 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 							if (myself.about) free(myself.about);
 							myself.about = _wcsdup(about_str);
 						}
-						write_le(unenc_query + offset_init, 0x78515775, 4);
+						write_le(unenc_query + offset_init, TL_ACCOUNT_UPDATE_PROFILE, 4);
 						write_le(unenc_query + offset_init + 4, flags, 4);
 						write_le(unenc_query + offset_init - 4, offset - offset_init, 4);
 					}
@@ -1367,7 +1364,7 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 						offset += 20;
 						write_string(unenc_query + offset, handle_str);
 						offset += tlstr_len(unenc_query + offset, true);
-						write_le(unenc_query + offset_init, 0x3e0bdd7c, 4);
+						write_le(unenc_query + offset_init, TL_ACCOUNT_UPDATE_USERNAME, 4);
 						write_le(unenc_query + offset_init - 4, offset - offset_init, 4);
 					}
 					if (changed_birthday) {
@@ -1379,17 +1376,17 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 							int year = read_le(new_birthday + 2, 2);
 							bool year_set = year ? true : false;
 							write_le(unenc_query + offset - 4, 1, 4);
-							write_le(unenc_query + offset, 0x6c8e1e06, 4);
+							write_le(unenc_query + offset, TL_BIRTHDAY, 4);
 							write_le(unenc_query + offset + 4, year_set ? 1 : 0, 4);
 							write_le(unenc_query + offset + 8, new_birthday[0], 4);
 							write_le(unenc_query + offset + 12, new_birthday[1], 4);
 							offset += 16;
 							if (year_set) {
-								write_le(unenc_query + offset + 16, year, 4);
+								write_le(unenc_query + offset, year, 4);
 								offset += 4;
 							}
 						} else memset(unenc_query + offset - 4, 0, 4);
-						write_le(unenc_query + offset_init, 0xcc6e0c11, 4);
+						write_le(unenc_query + offset_init, TL_ACCOUNT_UPDATE_BIRTHDAY, 4);
 						write_le(unenc_query + offset_init - 4, offset - offset_init, 4);
 						memcpy(myself.birthday, new_birthday, 4);
 					}
@@ -1401,11 +1398,11 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 						offset += 16;
 						int offset_init = offset;
 						if (dlg_peer.type == 1) {
-							write_le(unenc_query + offset, 0x73783ffd, 4);
+							write_le(unenc_query + offset, TL_MESSAGES_EDIT_CHAT_TITLE, 4);
 							memcpy(unenc_query + offset + 4, dlg_peer.id, 8);
 							offset += 12;
 						} else {
-							write_le(unenc_query + offset, 0x566decd0, 4);
+							write_le(unenc_query + offset, TL_CHANNELS_EDIT_TITLE, 4);
 							offset += 4 + place_peer(unenc_query + offset + 4, &dlg_peer, true);
 						}
 						write_string(unenc_query + offset, name_str);
@@ -1418,7 +1415,7 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 						create_seq_no(unenc_query + offset + 8, true);
 						offset += 16;
 						int offset_init = offset;
-						write_le(unenc_query + offset, 0xdef60797, 4);
+						write_le(unenc_query + offset, TL_MESSAGES_EDIT_CHAT_ABOUT, 4);
 						offset += 4 + place_peer(unenc_query + offset + 4, &dlg_peer, true);
 						write_string(unenc_query + offset, about_str);
 						for (int i = 0; i < peers_count; i++) {
@@ -1438,7 +1435,7 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 						create_seq_no(unenc_query + offset + 8, true);
 						offset += 16;
 						int offset_init = offset;
-						write_le(unenc_query + offset, 0x3514b3de, 4);
+						write_le(unenc_query + offset, TL_CHANNELS_UPDATE_USERNAME, 4);
 						offset += 4 + place_peer(unenc_query + offset + 4, &dlg_peer, true);
 						write_string(unenc_query + offset, handle_str);
 						offset += tlstr_len(unenc_query + offset, true);
@@ -1484,22 +1481,22 @@ INT_PTR CALLBACK DlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 				
 				int offset = 32;
 				if (dlg_peer.type == 0) {
-					write_le(unenc_query + offset, 0x388a3b5, 4);
+					write_le(unenc_query + offset, TL_PHOTOS_UPLOAD_PROFILE_PHOTO, 4);
 					offset += 4;
 				} else {
 					if (dlg_peer.type == 1) {
-						write_le(unenc_query + offset, 0x35ddd674, 4);
+						write_le(unenc_query + offset, TL_MESSAGES_EDIT_CHAT_PHOTO, 4);
 						memcpy(unenc_query + offset + 4, dlg_peer.id, 8);
 						offset += 12;
 					} else {
-						write_le(unenc_query + offset, 0xf12e57c9, 4);
+						write_le(unenc_query + offset, TL_CHANNELS_EDIT_PHOTO, 4);
 						offset += 4 + place_peer(unenc_query + offset + 4, &dlg_peer, true);
 					}
-					write_le(unenc_query + offset, 0xbdcdaec0, 4);
+					write_le(unenc_query + offset, TL_INPUT_CHAT_UPLOADED_PHOTO, 4);
 					offset += 4;
 				}
 				write_le(unenc_query + offset, 1, 4);
-				write_le(unenc_query + offset + 4, 0xf52ff27f, 4);
+				write_le(unenc_query + offset + 4, TL_INPUT_FILE, 4);
 				memcpy(unenc_query + offset + 8, docstemp->id, 8);
 				int parts_offset = offset + 16;
 				write_string(unenc_query + offset + 20, docstemp->filename);
@@ -1582,26 +1579,26 @@ LRESULT CALLBACK WndProcMsgInput(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPar
 		if (wParam == 0) {
 			// messages.setTyping
 			typing = true;
-			set_typing(0x16bf744e, 0);
+			set_typing(TL_SEND_MSG_TYPING, 0);
 			SetTimer(hWnd, 0, 5000, NULL);
 		} else if (wParam == 1) {
 			typing = false;
 			KillTimer(hWnd, 0);
 			KillTimer(hWnd, 1);
 		} else if (wParam == 2) { // recording voice
-			set_typing(0xd52f73f7, 0);
+			set_typing(TL_SEND_MSG_RECORD_AUDIO, 0);
 			SetTimer(hWnd, 2, 5000, NULL);
 		} else if (wParam == 3) { // voice
-			set_typing(0xf351d7ab, 4);
+			set_typing(TL_SEND_MSG_UPLOAD_AUDIO, 4);
 			SetTimer(hWnd, 3, 5000, NULL);
 		} else if (wParam == 4) { // file
-			set_typing(0xaa0cd9e4, 4);
+			set_typing(TL_SEND_MSG_UPLOAD_DOCUMENT, 4);
 			SetTimer(hWnd, 4, 5000, NULL);
 		} else if (wParam == 5) { // video
-			set_typing(0xe9763aec, 4);
+			set_typing(TL_SEND_MSG_UPLOAD_VIDEO, 4);
 			SetTimer(hWnd, 5, 5000, NULL);
 		} else if (wParam == 6) { // photo
-			set_typing(0xd1d34a26, 4);
+			set_typing(TL_SEND_MSG_UPLOAD_PHOTO, 4);
 			SetTimer(hWnd, 6, 5000, NULL);
 		}
 		break;
@@ -1971,11 +1968,11 @@ LRESULT CALLBACK WndProcReactionStatic(HWND hWnd, UINT msg, WPARAM wParam, LPARA
 			wchar_t* code_init = (wchar_t*)GetWindowLongPtr((HWND)lParam, GWLP_USERDATA);
 			BYTE unenc_query[192];
 			internal_header(unenc_query, true);
-			write_le(unenc_query + 32, 0xd30d78d4, 4);
+			write_le(unenc_query + 32, TL_MESSAGES_SEND_REACTION, 4);
 			write_le(unenc_query + 36, 1, 4);
 			int offset = 40 + place_peer(unenc_query + 40, current_peer, true);
 			write_le(unenc_query + offset, messages[sel_msg].id, 4);
-			write_le(unenc_query + offset + 4, 0x1cb5c415, 4);
+			write_le(unenc_query + offset + 4, TL_VECTOR, 4);
 			int count_offset = offset + 8;
 			offset += 12;
 			bool unreact = false;
@@ -1993,17 +1990,17 @@ LRESULT CALLBACK WndProcReactionStatic(HWND hWnd, UINT msg, WPARAM wParam, LPARA
 				if (i != condition - 1) continue;
 				wchar_t* code = (i == messages[sel_msg].reacted.size()) ? code_init : messages[sel_msg].reacted[i];
 				if (code[0] == 1) {
-					write_le(unenc_query + offset, 0x8935fc73, 4);
+					write_le(unenc_query + offset, TL_REACTION_CUSTOM_EMOJI, 4);
 					offset += 4;
 					__int64 id;
 					swscanf(code + 1, L"%I64X", &id);
 					memcpy(unenc_query + offset, &id, 8);
 					offset += 8;
 				} else if (wcscmp(code, L"2b50") == 0) {
-					write_le(unenc_query + offset, 0x523da4eb, 4);
+					write_le(unenc_query + offset, TL_REACTION_PAID, 4);
 					offset += 4;
 				} else {
-					write_le(unenc_query + offset, 0x1b2286b8, 4);
+					write_le(unenc_query + offset, TL_REACTION_EMOJI, 4);
 					offset += 4;
 					int str_pos = 0;
 					while (true) {
@@ -2091,7 +2088,7 @@ INT_PTR CALLBACK DlgProc2FA(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 		get_lang_string("2_ps", lang_str, NULL);
 		HWND h2FALbl = CreateWindow(L"STATIC", lang_str, WS_CHILD | WS_VISIBLE, 10, 10, 155, 15, hDlg, NULL, NULL, NULL);
 		h2FA = CreateWindowEx(WS_EX_CLIENTEDGE, L"EDIT", NULL, WS_CHILD | WS_VISIBLE | ES_PASSWORD | WS_TABSTOP | (nt3 ? WS_BORDER : 0), 10, 25, 125, 25, hDlg, NULL, NULL, NULL);
-		SendMessage(h2FA, EM_LIMITTEXT, 63, 0);
+		SendMessage(h2FA, EM_LIMITTEXT, 255, 0);
 		hPass = CreateWindow(L"BUTTON", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | (nt3 ? BS_OWNERDRAW : BS_ICON), 140, 25, 25, 25, hDlg, (HMENU)5, NULL, NULL);
 		if (!nt3) {
 			HIMAGELIST hImg = ImageList_LoadBitmap(GetModuleHandle(NULL), MAKEINTRESOURCE(IDB_ICONS), 16, 0, RGB(128, 0, 128));
@@ -2122,7 +2119,7 @@ INT_PTR CALLBACK DlgProc2FA(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
 				BYTE enc_query[72];
 				internal_header(unenc_query, true);
 				write_le(unenc_query + 28, 4, 4);
-				write_le(unenc_query + 32, 0x548a30f5, 4);
+				write_le(unenc_query + 32, TL_ACCOUNT_GET_PASSWORD, 4);
 				fortuna_read(unenc_query + 36, 12, &prng);
 				convert_message(unenc_query, enc_query, 48, 0);
 				send_query(enc_query, 72);
@@ -2176,7 +2173,7 @@ INT_PTR CALLBACK DlgProcLogin(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 			apply_fonts(hDlg);
 
 			SendMessage(hNumber, EM_LIMITTEXT, 19, 0);
-			SendMessage(hCode, EM_LIMITTEXT, 5, 0);
+			SendMessage(hCode, EM_LIMITTEXT, 10, 0);
 			HICON hIcon = LoadIcon(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_ICON));
 			SendMessage(hDlg, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
 			SendMessage(hDlg, WM_SETICON, ICON_BIG, (LPARAM)hIcon);
@@ -2203,7 +2200,7 @@ INT_PTR CALLBACK DlgProcLogin(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 			BYTE unenc_query[128];
 			BYTE enc_query[152];
 			internal_header(unenc_query, true);
-			write_le(unenc_query + 32, 0xa677244f, 4);
+			write_le(unenc_query + 32, TL_AUTH_SEND_CODE, 4);
 
 			write_string(unenc_query + 36, number);
 			if (phone_number_bytes != NULL) free(phone_number_bytes);
@@ -2213,7 +2210,7 @@ INT_PTR CALLBACK DlgProcLogin(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 			int offset = 36 + num_tlstr_len;
 			write_le(unenc_query + offset, 27752131, 4);
 			write_string(unenc_query + offset + 4, L"f60c7955c55ad59d438d007f1fd59c0d");
-			write_le(unenc_query + offset + 40, 0xad253d78, 4);
+			write_le(unenc_query + offset + 40, TL_CODE_SETTINGS, 4);
 			memset(unenc_query + offset + 44, 0, 4);
 
 			offset += 48;
@@ -2227,7 +2224,7 @@ INT_PTR CALLBACK DlgProcLogin(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 		} else if (LOWORD(wParam) == 4) {
 			// auth.signin
 			int code_len = GetWindowTextLength(hCode);
-			wchar_t code[6];
+			wchar_t code[11];
 			GetWindowText(hCode, code, code_len+1);
 			int code_tlstr_len = str_to_tlstr_len(code);
 			int num_tlstr_len = tlstr_len(phone_number_bytes, true);
@@ -2239,7 +2236,7 @@ INT_PTR CALLBACK DlgProcLogin(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 			BYTE enc_query[136];
 			internal_header(unenc_query, true);
 			write_le(unenc_query + 28, 36 + num_tlstr_len, 4);
-			write_le(unenc_query + 32, 0x8d52a951, 4);
+			write_le(unenc_query + 32, TL_AUTH_SIGN_IN, 4);
 			write_le(unenc_query + 36, 1, 4);
 			memcpy(unenc_query + 40, phone_number_bytes, num_tlstr_len);
 			memcpy(unenc_query + 40 + num_tlstr_len, phone_code_hash, 20);
@@ -2255,10 +2252,10 @@ INT_PTR CALLBACK DlgProcLogin(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 			BYTE enc_query[120];
 			internal_header(unenc_query, true);
 			write_le(unenc_query + 28, 52, 4);
-			write_le(unenc_query + 32, 0xb7e085fe, 4);
+			write_le(unenc_query + 32, TL_AUTH_EXPORT_LOGIN_TOKEN, 4);
 			write_le(unenc_query + 36, 27752131, 4);
 			write_string(unenc_query + 40, L"f60c7955c55ad59d438d007f1fd59c0d");
-			write_le(unenc_query + 76, 0x1cb5c415, 4);
+			write_le(unenc_query + 76, TL_VECTOR, 4);
 			memset(unenc_query + 80, 0, 4);
 			fortuna_read(unenc_query + 84, 12, &prng);
 			convert_message(unenc_query, enc_query, 96, 0);

@@ -153,12 +153,11 @@ void insert_image(HWND hRichEdit, HMETAFILEPICT hMetaFilePict, HBITMAP hBitmap) 
 int utf8_to_wide(BYTE* src, wchar_t* str, int length) {
     int str_pos = 0;
     for (int i = 0; i < length; i++) {
-        unsigned int code;
-        int cont_bytes;
+        unsigned int code = 0xFFFD;
+        int cont_bytes = 0;
 
         if (src[i] < 0x80) {
             code = src[i];
-            cont_bytes = 0;
         } else if ((src[i] & 0xE0) == 0xC0) {
             code = src[i] & 0x1F;
             cont_bytes = 1;
@@ -168,7 +167,7 @@ int utf8_to_wide(BYTE* src, wchar_t* str, int length) {
         } else if ((src[i] & 0xF8) == 0xF0) {
             code = src[i] & 0x07;
             cont_bytes = 3;
-        };
+        } 
 
 		for (int j = 0; j < cont_bytes; j++)
             code = (code << 6) | (src[i + 1 + j] & 0x3F);
